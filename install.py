@@ -3,8 +3,13 @@ Install the lean workspace into a folder (Windows, macOS or Linux, Python 3.9+, 
 
     python install.py <workspace-root> [--language English] [--no-caveman] [--tmp-in-root] [--dry-run] [--yes] [--choose KEY=VALUE ...]
 
+    python install.py <workspace-root> --uninstall [--yes] [--dry-run]
+
     --tmp-in-root   set CLAUDE_CODE_TMPDIR to <root>/.lean/tmp: Claude Code's temp files, session scratchpad included, stay in the
                     workspace. It is a user setting, so sessions outside the workspace put their temp files there too
+    --uninstall     undo the install for that root: hook, CLAUDE_CODE_TMPDIR, plugin and status line (if this root's copy) in
+                    ~/.claude/settings.json (backed up first), guard settings in its folders, the CLAUDE.md block, .caveman.json,
+                    .lean/. Projects, CLAUDE.local.md files and chat history stay. Works also on an already deleted root
 
 First a preflight looks for what an existing setup would clash with, and nothing is changed until every clash has a decision:
 
@@ -579,6 +584,197 @@ def hide_framework(root: Path) -> None:
         say(f"hidden: {LEAN}, .caveman.json, .claude")
 
 
+############################################################ UNINSTALL ############################################################
+
+def our_hook(command, root: Path) -> bool:
+    return command == hook_command(root) or stale_hook(command, root)
+
+
+def other_roots(settings: dict, root: Path) -> list[Path]:
+    """
+    Roots of the other workspaces installed on this machine, read from their SessionStart hooks
+    """
+    out = []
+    for e in settings.get("hooks", {}).get("SessionStart", []):
+        for h in e.get("hooks", []):
+            c = h.get("command", "")
+            m = re.search(r'"([^"]+)/bootstrap\.py" --hook$', c) if isinstance(c, str) else None
+            if m and not our_hook(c, root):
+                p = Path(m.group(1))
+                out.append(p.parent if p.name == LEAN else p)
+    return out
+
+
+def prune(d: dict) -> None:
+    for k in [k for k, v in d.items() if v in ({}, [])]:
+        del d[k]
+
+
+def clean_folder_settings(folder: Path, root: Path, dry: bool) -> bool:
+    """
+    Take out of <folder>/.claude/settings.local.json what bootstrap.py put there; a file left empty is deleted.
+    True if something changed
+    """
+    path = folder / ".claude" / "settings.local.json"
+    data = read_json(path)
+    if not data:
+        return False
+    before = json.dumps(data, sort_keys=True)
+    perms = data.get("permissions", {})
+    if isinstance(perms.get("additionalDirectories"), list):
+        perms["additionalDirectories"] = [d for d in perms["additionalDirectories"] if not (isinstance(d, str) and norm(d) == norm(str(root)))]
+    for key in ("blockReadsOutsideWorkingDirectories", "blockWritesOutsideWorkingDirectories"):
+        perms.pop(key, None)
+    prune(perms)
+    if data.get("autoMemoryEnabled") is False:
+        del data["autoMemoryEnabled"]
+    if data.get("plansDirectory") == ".plans":
+        del data["plansDirectory"]
+    data.get("extraKnownMarketplaces", {}).pop(MARKETPLACE, None)
+    data.get("enabledPlugins", {}).pop(PLUGIN, None)
+    prune(data)
+    if json.dumps(data, sort_keys=True) == before:
+        return False
+    if not dry:
+        if data:
+            write_json(path, data, dry)
+        else:
+            path.unlink()
+            if not any(path.parent.iterdir()):
+                path.parent.rmdir()
+    return True
+
+
+def remove_rules_block(root: Path, dry: bool) -> str | None:
+    target = root / "CLAUDE.md"
+    if not target.exists():
+        return None
+    text = target.read_text(encoding="utf-8")
+    if MARK_START not in text or MARK_END not in text:
+        return None
+    new = re.sub(r"\n*" + re.escape(MARK_START) + r".*?" + re.escape(MARK_END) + r"\n?", "\n", text, flags=re.S).strip()
+    if not dry:
+        if new:
+            target.write_text(new + "\n", encoding="utf-8")
+        else:
+            target.unlink()
+    return "CLAUDE.md: workspace rules block removed" + ("" if new else " (file was only that: deleted)")
+
+
+def restore_caveman_json(root: Path, dry: bool) -> str | None:
+    """
+    Remove the root's .caveman.json if install.py wrote it, putting back the file it had backed up, if any
+    """
+    path = root / ".caveman.json"
+    if read_json(path) != {"defaultMode": "caveman"}:
+        return None
+    baks = sorted(root.glob(".caveman.json.bak-*"))
+    if not dry:
+        path.unlink()
+        if baks:
+            baks[-1].rename(path)
+    return ".caveman.json: " + (f"restored from {baks[-1].name}" if baks else "removed")
+
+
+def uninstall(root: Path, yes: bool, dry: bool) -> int:
+    """
+    Undo install.py for one root. Works also when the root folder is already deleted (only ~/.claude/settings.json then)
+    """
+    if root.is_dir():
+        check_root(root)
+    path = CLAUDE / "settings.json"
+    settings = read_json(path)
+    others = other_roots(settings, root)
+    market = settings.get("extraKnownMarketplaces", {}).get(MARKETPLACE, {}).get("source", {}).get("path")
+    plugin_ours = under(market, root)
+    tmp = settings.get("env", {}).get("CLAUDE_CODE_TMPDIR")
+    tmp_ours = under(tmp, root)
+    has_hook = any(our_hook(h.get("command"), root) for e in settings.get("hooks", {}).get("SessionStart", []) for h in e.get("hooks", []))
+    folders = [f for f in project_folders(root) if (f / ".claude" / "settings.local.json").exists()] if root.is_dir() else []
+
+    print(f"Uninstall from {root}{'  (dry run: nothing is changed)' if dry else ''}\n")
+    plan = []
+    if has_hook:
+        plan.append("~/.claude/settings.json: remove this root's SessionStart hook")
+    if tmp_ours:
+        plan.append("~/.claude/settings.json: remove CLAUDE_CODE_TMPDIR (temp files go back to the system temp folder)")
+    if plugin_ours:
+        plan.append(f"remove plugin {PLUGIN}, its marketplace and the caveman status line")
+    if folders:
+        plan.append("settings.local.json: remove the guard settings in " + ", ".join(f.relative_to(root).as_posix() or "." for f in folders))
+    if root.is_dir():
+        plan.append(f"remove the rules block from CLAUDE.md, the .caveman.json install.py wrote, and {LEAN}/")
+    if not plan:
+        print("nothing of this root is installed")
+        return 0
+    for p in plan:
+        print(f"  - {p}")
+    if plugin_ours and others:
+        print(f"\n  note: {', '.join(map(str, others))} use(s) this caveman copy: run install.py on it afterwards to give it its own")
+    print("  kept: projects, their CLAUDE.local.md, chat history (forget.py), ~/.claude/backups")
+    if dry:
+        return 0
+    if not yes:
+        if not sys.stdin.isatty():
+            raise SystemExit("\nNothing changed. Re-run with --yes to confirm.")
+        if input("\nProceed? [y/N] ").strip().lower() not in ("y", "yes"):
+            raise SystemExit("aborted: nothing changed")
+    print()
+
+    if path.exists():
+        bak = CLAUDE / "backups" / f"settings.json.pre-lean-uninstall.{int(time.time())}"
+        bak.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, bak)
+        say(f"backup {bak}")
+    if plugin_ours and shutil.which("claude"):
+        for args in (["plugin", "uninstall", PLUGIN], ["plugin", "marketplace", "remove", MARKETPLACE]):
+            r = subprocess.run(["claude", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", shell=os.name == "nt")
+            say(f"claude {' '.join(args[:3])}: {'ok' if r.returncode == 0 else 'FAILED ' + (r.stderr or r.stdout).strip()[:200]}")
+
+    d = read_json(path)   # again: the CLI may have changed it
+    hooks = d.get("hooks", {})
+    for e in hooks.get("SessionStart", []):
+        e["hooks"] = [h for h in e.get("hooks", []) if not our_hook(h.get("command"), root)]
+    if "SessionStart" in hooks:
+        hooks["SessionStart"] = [e for e in hooks["SessionStart"] if e.get("hooks")]
+        prune(hooks)
+    if has_hook:
+        say("SessionStart hook removed")
+    if under(d.get("env", {}).get("CLAUDE_CODE_TMPDIR"), root):
+        del d["env"]["CLAUDE_CODE_TMPDIR"]
+        say("CLAUDE_CODE_TMPDIR removed (from the next session)")
+    if plugin_ours:
+        d.get("extraKnownMarketplaces", {}).pop(MARKETPLACE, None)
+        d.get("enabledPlugins", {}).pop(PLUGIN, None)
+        say(f"plugin {PLUGIN} removed")
+        stable = CLAUDE / "hooks" / statusline_script()
+        if d.get("statusLine", {}).get("command") == statusline_command(stable):
+            del d["statusLine"]
+            stable.unlink(missing_ok=True)
+            say("caveman status line removed")
+    prune(d)
+    write_json(path, d, dry)
+
+    for f in folders:
+        if clean_folder_settings(f, root, dry):
+            say(f"guard settings removed: {f.relative_to(root).as_posix() or '.'}")
+    if root.is_dir():
+        for msg in (remove_rules_block(root, dry), restore_caveman_json(root, dry)):
+            if msg:
+                say(msg)
+        if lean(root).exists():
+            shutil.rmtree(lean(root), ignore_errors=True)
+            say(f"{LEAN}/ removed" if not lean(root).exists() else f"{LEAN}/ partly removed (files in use): delete it when no session runs")
+
+    disabled = [k for k, v in d.get("enabledPlugins", {}).items() if k.startswith("caveman@") and v is False]
+    if disabled:
+        print(f"\nOther caveman plugins are disabled ({', '.join(disabled)}): `claude plugin enable <name>` turns one back on")
+    if read_json(caveman_config()).get("defaultMode") == "off":
+        print(f"caveman's user config ({caveman_config()}) has defaultMode 'off': change it if you use caveman elsewhere")
+    print("\nDone. Open a new session: the change applies from there.")
+    return 0
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -606,6 +802,8 @@ def main() -> int:
         return 2
     root = Path(args[0]).resolve()
     dry = "--dry-run" in flags
+    if "--uninstall" in flags:
+        return uninstall(root, "--yes" in flags, dry)
     with_caveman = "--no-caveman" not in flags
     check_root(root)
     # once chosen, --tmp-in-root sticks: re-runs without the flag keep it

@@ -18,8 +18,10 @@ Usage:
     python .lean/bootstrap.py           apply to every folder (python3 on macOS / Linux)
     python .lean/bootstrap.py --check   report only
     python .lean/bootstrap.py --clean-tmp   clean .lean/tmp now and report
-    python .lean/bootstrap.py --hook    SessionStart hook: reads the hook JSON on stdin, does nothing outside the root, prints a notice only if a folder changed (valid from
-                                  the next session: settings load at startup)
+    python .lean/bootstrap.py --hook    SessionStart hook: reads the hook JSON on stdin, prints a notice only if a folder changed (valid from
+                                  the next session: settings load at startup, if it is the session's own folder, the agent is
+                                  asked to tell the user to restart). Outside the root it only cleans .lean/tmp, and only when
+                                  this root hosts CLAUDE_CODE_TMPDIR
 """
 from __future__ import annotations
 
@@ -215,6 +217,18 @@ def clean_tmp(force: bool = False) -> tuple[int, int]:
     return removed, freed
 
 
+def hosts_tmp() -> bool:
+    """
+    True if CLAUDE_CODE_TMPDIR (install.py --tmp-in-root) points to this root's .lean/tmp
+    """
+    try:
+        env = json.loads((HOME / ".claude" / "settings.json").read_text(encoding="utf-8")).get("env", {})
+        tmp = env.get("CLAUDE_CODE_TMPDIR") or os.environ.get("CLAUDE_CODE_TMPDIR")
+        return bool(tmp) and Path(tmp).resolve() == (LEAN / "tmp").resolve()
+    except Exception:
+        return False
+
+
 def hook() -> int:
     """
     SessionStart hook: never fails the session, silent unless it changed something
@@ -224,16 +238,40 @@ def hook() -> int:
     except Exception:
         cwd = Path.cwd().resolve()
     if cwd != ROOT and ROOT not in cwd.parents:
+        # nothing to guard out here, but when this root hosts Claude Code's temp folder (a user setting) every session
+        # fills it: keep cleaning it, or a workspace tried once and never reopened grows forever
+        if hosts_tmp():
+            try:
+                clean_tmp()
+            except Exception:
+                pass
         return 0
     try:
-        changed = [f.relative_to(ROOT).as_posix() or "." for f in targets() if apply(f, False)[0]]
+        folders = targets()
+        # a brand-new (still empty) direct subfolder opened in Claude: guard it now, targets() skips empty ones
+        if cwd.parent == ROOT and cwd not in folders and cwd.name not in SKIP and not cwd.name.startswith("."):
+            folders.append(cwd)
+        changed_paths = [f for f in folders if apply(f, False)[0]]
         clean_tmp()   # silent: at most once a day
     except Exception as exc:  # report, never block the session
         print(json.dumps({"systemMessage": f"workspace bootstrap failed: {exc}"}))
         return 0
-    if changed:
-        msg = "workspace bootstrap: updated " + ", ".join(changed) + " (active from the next session)"
-        print(json.dumps({"systemMessage": msg}))
+    if not changed_paths:
+        return 0
+    changed = [f.relative_to(ROOT).as_posix() or "." for f in changed_paths]
+    out = {"systemMessage": "workspace bootstrap: updated " + ", ".join(changed) + " (active from the next session)"}
+    if cwd in changed_paths:
+        # this session started before its settings existed: have the agent tell the user to restart
+        out["hookSpecificOutput"] = {
+            "hookEventName": "SessionStart",
+            "additionalContext": (
+                "Workspace guardrails for this folder were just created and are NOT active in this session "
+                "(settings load at startup). At the start of your first reply, tell the user, in their language, "
+                "to exit and reopen Claude Code in this folder before doing any work, so the workspace "
+                "perimeter, memory and plan settings apply."
+            ),
+        }
+    print(json.dumps(out))
     return 0
 
 
