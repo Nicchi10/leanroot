@@ -3,7 +3,7 @@ Install the lean workspace into a folder (Windows, macOS or Linux, Python 3.9+, 
 
     python install.py <workspace-root> [--language English] [--no-caveman] [--tmp-in-root] [--dry-run] [--yes] [--choose KEY=VALUE ...]
 
-    python install.py <workspace-root> --uninstall [--yes] [--dry-run]
+    python install.py <workspace-root> --uninstall [--yes] [--dry-run] [--no-cli]
 
     --tmp-in-root   set CLAUDE_CODE_TMPDIR to <root>/.lean/tmp: Claude Code's temp files, session scratchpad included, stay in the
                     workspace. It is a user setting, so sessions outside the workspace put their temp files there too
@@ -26,7 +26,7 @@ Everything the framework adds lives in <root>/.lean (hidden: dot name, plus the 
 in the root to be found. A flat layout from an older install (tools, .lean.json, .plugins, .tmp in the root) is migrated.
 
 Then, in order (it is safe to re-run):
-  1. copies lean_os.py, bootstrap.py, forget.py, doctor.py into <root>/.lean; writes or extends CLAUDE.md as decided
+  1. copies lean_os.py, bootstrap.py, forget.py, doctor.py and VERSION into <root>/.lean; writes or extends CLAUDE.md as decided
   2. migrates auto-memories into each project's CLAUDE.local.md, if decided
   3. fetches a trimmed caveman into <root>/.lean/plugins/caveman (fetch_caveman.py)
   4. ~/.claude/settings.json (backed up first): SessionStart hook running bootstrap.py, the local marketplace + plugin,
@@ -334,6 +334,9 @@ def copy_tools(root: Path, language: str, decisions: dict, dry: bool) -> None:
         if not dry:
             lean(root).mkdir(exist_ok=True)
             shutil.copy2(HERE / "workspace" / name, lean(root) / name)
+    if not dry:
+        shutil.copy2(HERE / "VERSION", lean(root) / "VERSION")
+    say(f"version {(HERE / 'VERSION').read_text(encoding='utf-8').strip()} -> {LEAN}/VERSION")
     target = root / "CLAUDE.md"
     block = rules_block(root, language)
     if not target.exists():
@@ -515,6 +518,7 @@ def claude_cli(plugin_dir: Path, facts: dict, dry: bool) -> None:
 def save_config(root: Path, decisions: dict, facts: dict, with_caveman: bool, tmp_in_root: bool, dry: bool) -> None:
     path = config_path(root)
     cfg = saved_config(root)
+    cfg["source"] = str(HERE)   # doctor.py compares the installed tools with this repo
     if tmp_in_root:
         cfg["tmp_in_root"] = decisions.get("tmpdir") != "keep"
     if with_caveman:
@@ -676,7 +680,7 @@ def restore_caveman_json(root: Path, dry: bool) -> str | None:
     return ".caveman.json: " + (f"restored from {baks[-1].name}" if baks else "removed")
 
 
-def uninstall(root: Path, yes: bool, dry: bool) -> int:
+def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
     """
     Undo install.py for one root. Works also when the root folder is already deleted (only ~/.claude/settings.json then)
     """
@@ -726,7 +730,7 @@ def uninstall(root: Path, yes: bool, dry: bool) -> int:
         bak.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, bak)
         say(f"backup {bak}")
-    if plugin_ours and shutil.which("claude"):
+    if plugin_ours and cli and shutil.which("claude"):
         for args in (["plugin", "uninstall", PLUGIN], ["plugin", "marketplace", "remove", MARKETPLACE]):
             r = subprocess.run(["claude", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", shell=os.name == "nt")
             say(f"claude {' '.join(args[:3])}: {'ok' if r.returncode == 0 else 'FAILED ' + (r.stderr or r.stdout).strip()[:200]}")
@@ -803,7 +807,7 @@ def main() -> int:
     root = Path(args[0]).resolve()
     dry = "--dry-run" in flags
     if "--uninstall" in flags:
-        return uninstall(root, "--yes" in flags, dry)
+        return uninstall(root, "--yes" in flags, dry, cli="--no-cli" not in flags)
     with_caveman = "--no-caveman" not in flags
     check_root(root)
     # once chosen, --tmp-in-root sticks: re-runs without the flag keep it

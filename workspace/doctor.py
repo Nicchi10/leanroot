@@ -25,6 +25,7 @@ LEAN = Path(__file__).resolve().parent   # <root>/.lean
 ROOT = LEAN.parent
 PLUGIN = "caveman@caveman-lean"
 MARKER = "<!-- lean-workspace:start -->"
+TOOLS = ["lean_os.py", "bootstrap.py", "forget.py", "doctor.py", "VERSION"]
 RESULTS: list[tuple[bool, str]] = []
 
 
@@ -48,9 +49,30 @@ def plugin_path() -> Path:
     return Path(read_json(LEAN / "config.json").get("plugin_dir") or LEAN / "plugins" / "caveman")
 
 
+def version(folder: Path) -> str:
+    try:
+        return (folder / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "unknown"
+
+
+def check_version(cfg: dict) -> None:
+    """
+    The tools in .lean are copies: after a `git pull` of the repo they stay old until install.py runs again
+    """
+    src = Path(cfg["source"]) if cfg.get("source") else None
+    if not src or not (src / "install.py").exists():
+        print(f"[--] tools version {version(LEAN)} (repo it was installed from not found: update not checked)")
+        return
+    stale = [n for n in TOOLS if not (LEAN / n).exists() or (LEAN / n).read_bytes() != ((src / n) if n == "VERSION" else (src / "workspace" / n)).read_bytes()]
+    check(not stale, f"tools up to date with {src} (v{version(LEAN)})",
+          f'{PY} "{src / "install.py"}" "{ROOT}"   (repo is v{version(src)}; differs: {", ".join(stale)})')
+
+
 def static() -> None:
     reinstall = f'{PY} install.py "{ROOT}"'
     cfg = read_json(LEAN / "config.json")
+    check_version(cfg)
     s = read_json(CLAUDE / "settings.json")
     cmd = f'{PY} "{(LEAN / "bootstrap.py").as_posix()}" --hook'
     hooks = [h.get("command") for e in s.get("hooks", {}).get("SessionStart", []) for h in e.get("hooks", [])]
