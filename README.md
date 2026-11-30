@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Nicchi10/leanroot/actions/workflows/tests.yml"><img src="https://github.com/Nicchi10/leanroot/actions/workflows/tests.yml/badge.svg" alt="Tests" /></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-5b21b6" alt="Platform: Windows | macOS | Linux" />
   <img src="https://img.shields.io/badge/python-3.9%2B-5b21b6" alt="Python 3.9+" />
@@ -104,6 +105,7 @@ This command allows you to remove the entire test installation, as if it had nev
 | **New project folder** | 1. create it and put a file in it (a README is enough) - 2. **`python .lean/bootstrap.py` - 3. open Claude in it |
 | Daily work | open Claude inside any project of the workspace |
 | Project notes | `<project>/CLAUDE.local.md` (template: `templates/project-CLAUDE.local.md`), git-excluded |
+| Updated this repo (`git pull`) | `python install.py <path/to/workspace>` again: the tools in `.lean/` are copies (`doctor.py` tells you when they are stale) |
 | Something feels off | `python .lean/doctor.py` (add `--live` for a real session test) |
 | Deleted a project | `python .lean/forget.py "<path>"` |
 | Done with the workspace | `python install.py <path/to/workspace> --uninstall` |
@@ -123,7 +125,7 @@ The largest fixed cost is often outside your files:
 
 ## Limits
 
-- Linux is tested on simulated paths only, not yet on a real distribution
+- Linux runs the test suite in CI (fake home), but has not yet been used on a real distribution with a live Claude Code
 - Paths are compared case-insensitively on Windows and macOS, case-sensitively on Linux (a case-sensitive macOS volume may see false matches)
 - Several workspaces on one machine work (install each one). They share one caveman copy, and each hook acts only inside its own root. But with `--tmp-in-root`, every workspace's scratchpads land in the one hosting `CLAUDE_CODE_TMPDIR`, and Claude Code always allows scratchpad writes, so a second workspace writes inside the first. Use `--tmp-in-root` only with a single workspace
 - Shell commands are not hard-blocked by the perimeter: Claude Code asks before a command that names an outside path, and `CLAUDE.md` tells the agent not to try

@@ -60,6 +60,7 @@ A pull request is merged only if it was tested with a positive outcome and passe
 
 At minimum:
 
+- `python -m unittest discover -s tests -v` passes (CI runs it on Windows, macOS and Linux, Python 3.9 and 3.13). New behaviour comes with a test in `tests/`
 - install into a throwaway workspace with a fake home, never your real `~/.claude`:
   set `LEAN_HOME` and `LEAN_APPDATA` to empty test folders (`LEAN_OS=windows|mac|linux` forces a system), then run
   `install.py <test-root> --yes --tmp-in-root --no-cli` twice (the second run must change nothing)
@@ -74,6 +75,7 @@ At minimum:
 - Never write outside the workspace root or `~/.claude`, and back up user files before changing them
 - New measurements in the README must be reproducible: say what was measured and how
 - caveman is fetched at install time, never committed to this repository
+- A change users will notice bumps `VERSION` (semver) and adds a line to `CHANGELOG.md`
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`...)
 
 ## Writing style
