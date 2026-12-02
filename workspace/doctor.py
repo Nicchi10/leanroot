@@ -2,8 +2,8 @@
 Check that the lean workspace is really in force.
 
     python .lean/doctor.py          static checks (free; python3 on macOS / Linux)
-    python .lean/doctor.py --live   also opens two real Claude sessions (Haiku, a few cents): one inside the root, one outside, and
-                              checks what their hooks actually did
+    python .lean/doctor.py --live   also opens real Claude sessions (Haiku, a few cents): two inside the root, one outside, and
+                              checks what their hooks and the perimeter actually did
 
 Exit 0 = all checks pass.
 """
@@ -79,7 +79,11 @@ def static() -> None:
     check(cmd in hooks, "SessionStart hook runs this root's bootstrap.py", reinstall)
 
     r = subprocess.run([sys.executable, str(LEAN / "bootstrap.py"), "--check"], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    check(r.returncode == 0, "every project folder has the guard settings and .plans (bootstrap --check)", f'{PY} "{LEAN / "bootstrap.py"}"')
+    unguarded = [l.split()[1] for l in r.stdout.splitlines() if l.startswith("UNGUARD")]
+    check(not unguarded, "no project keeps settings.local.json in git (bootstrap never edits a tracked file)",
+          f"git rm --cached .claude/settings.local.json in: {', '.join(unguarded)}")
+    check(r.returncode == 0 or unguarded, "every project folder has the guard settings, git excludes and team block (bootstrap --check)",
+          f'{PY} "{LEAN / "bootstrap.py"}"')
 
     tmpdir = s.get("env", {}).get("CLAUDE_CODE_TMPDIR")
     if cfg.get("tmp_in_root"):
@@ -109,9 +113,14 @@ def static() -> None:
         print("[--] caveman not installed (--no-caveman): plugin checks skipped")
         return
     check((plugin_dir / ".claude-plugin" / "plugin.json").exists(), "trimmed caveman present", reinstall)
-    check(s.get("enabledPlugins", {}).get(PLUGIN) is True, f"{PLUGIN} enabled in user settings", reinstall)
-    others = [k for k, v in s.get("enabledPlugins", {}).items() if k.startswith("caveman@") and k != PLUGIN and v is True]
-    check(not others, "no second caveman plugin enabled (hooks would run twice)", f"{reinstall} --choose other_caveman=disable   (found: {', '.join(others)})")
+    if cfg.get("caveman_scope", "root") == "root":
+        check(s.get("enabledPlugins", {}).get(PLUGIN) is False, f"{PLUGIN} off in user settings (on only in the root's folders)", reinstall)
+    else:
+        check(s.get("enabledPlugins", {}).get(PLUGIN) is True, f"{PLUGIN} enabled in user settings (scope: everywhere)", reinstall)
+    others = [k for k, v in s.get("enabledPlugins", {}).items() if k.startswith("caveman@") and k != PLUGIN and v is True
+              and k not in cfg.get("disabled_in_root", [])]
+    check(not others, "no second caveman plugin runs inside the root (hooks twice, same skill names)",
+          f"{reinstall} --choose other_caveman=root   (found: {', '.join(others)})")
     check(read_json(ROOT / ".caveman.json").get("defaultMode") == "caveman", "caveman ON in the root", reinstall)
     if cfg.get("caveman_scope", "root") == "root":
         check(read_json(caveman_config()).get("defaultMode") == "off", "caveman OFF outside the root", reinstall)
@@ -123,8 +132,36 @@ def static() -> None:
         check(listed, f"{PLUGIN} installed from {plugin_dir}", f'claude plugin marketplace add "{plugin_dir}" && claude plugin install {PLUGIN}')
 
 
-def run_session(cwd: Path) -> None:
-    subprocess.run(["claude", "-p", "--model", "haiku", "Reply only: ok"], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, shell=os.name == "nt")
+def run_session(cwd: Path, prompt: str = "Reply only: ok", *flags: str) -> str:
+    r = subprocess.run(["claude", "-p", "--model", "haiku", *flags, "--", prompt], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=240, shell=os.name == "nt")
+    return r.stdout
+
+
+def plugin_file() -> Path | None:
+    """
+    Any file of an installed plugin (Claude Code's plugin cache, outside the root): skills read their references there
+    """
+    cache = CLAUDE / "plugins" / "cache"
+    return next((f for f in cache.rglob("SKILL.md")), None) if cache.is_dir() else None
+
+
+def perimeter(inside: Path, outside_file: Path) -> None:
+    """
+    A second session in the folder the first one set up (settings load at startup): a file outside the root must be blocked,
+    a plugin's own files must stay readable (Claude Code exempts its plugin cache, checked on 2.1.334; this catches a change)
+    """
+    plug = plugin_file()
+    prompt = (f"Use ONLY the Read tool. Read A = {outside_file}" + (f" and B = {plug}" if plug else "") +
+              ". Reply with one line per file, exactly 'A: READ' or 'A: BLOCKED'" + (" and 'B: READ' or 'B: BLOCKED'" if plug else "") +
+              ". Then one more line: 'C: YES' if a skill named exactly 'caveman:ultracave' is in your skill list, else 'C: NO'.")
+    out = run_session(inside, prompt, "--allowedTools", "Read")
+    check("A: BLOCKED" in out, "live: the perimeter blocks reading a file outside the root", f"session said: {out.strip()[:200]}")
+    if plugin_path().exists():
+        check("C: YES" in out, "live: the workspace's caveman skills are listed inside the root", f"session said: {out.strip()[:200]}")
+    if plug:
+        check("B: READ" in out, "live: plugin files stay readable inside the perimeter (skills can open their references)",
+              f"session said: {out.strip()[:200]}. Claude Code changed: report it (CONTRIBUTING, update/claude-code)")
 
 
 def new_modes(since: float) -> list[str]:
@@ -155,6 +192,8 @@ def live() -> None:
         run_session(inside)
         check((inside / ".claude" / "settings.local.json").exists(),
               "live: a NEW folder gets the guard settings at its first session (hook ran)")
+        (outside / "probe.txt").write_text("probe\n", encoding="utf-8")
+        perimeter(inside, outside / "probe.txt")
         if read_json(LEAN / "config.json").get("tmp_in_root"):
             fresh = [p for p in (LEAN / "tmp").rglob("*") if p.stat().st_mtime >= start] if (LEAN / "tmp").exists() else []
             check(bool(fresh), "live: the session wrote its temp files under <root>/.lean/tmp, not the system temp")
@@ -163,9 +202,10 @@ def live() -> None:
             check("caveman" in new_modes(start), "live: caveman activates in a session inside the root")
         if plugin_path().exists() and scope_root:
             start = time.time() - 1
-            (outside / "probe.txt").write_text("probe\n", encoding="utf-8")
-            run_session(outside)
+            out = run_session(outside, "Reply one line: 'C: YES' if a skill named exactly 'caveman:ultracave' is in your skill list, else 'C: NO'.")
             check("caveman" not in new_modes(start), "live: caveman stays off in a session outside the root")
+            check("C: NO" in out, "live: the workspace's caveman skills are not listed outside the root (no clash with another caveman)",
+                  f"session said: {out.strip()[:200]}")
     finally:
         shutil.rmtree(inside, ignore_errors=True)
         shutil.rmtree(outside, ignore_errors=True)

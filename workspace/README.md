@@ -26,8 +26,28 @@ What it sets:
 | `autoMemoryEnabled: false` | Notes live in each project's `CLAUDE.local.md` instead. Not set when `auto_memory` is true |
 | `plansDirectory: .plans` | Plan-mode files stay in `<project>/.plans` (git-excluded) instead of `~/.claude/plans` |
 | caveman marketplace + plugin | Enabled in each folder |
+| plugins in `disabled_in_root` (config) | Disabled in each folder, e.g. another caveman you keep using outside the root: inside, only the workspace's tools run |
 
 `CLAUDE.md` is inherited by sub-folders, so it lives once, in the root.
+
+In every git repo it also adds `.plans/`, `.claude/settings.local.json` and `CLAUDE.local.md` to `.git/info/exclude` (local, never committed), so `git add .` can't pick them up. If git already tracks `settings.local.json` or `CLAUDE.local.md`, bootstrap never edits it: the file belongs to the repo. A tracked `settings.local.json` leaves the folder unguarded, and `--check`, `doctor.py` and the session-start message say so.
+
+### Team repos
+
+A repo shared with others has its own `CLAUDE.md`, `.claude/` and formats. To mark it, put an empty `.lean-team` file in its folder (git-excluded, the team never sees it):
+
+```
+touch <project>/.lean-team          # Windows: type nul > <project>\.lean-team
+python .lean/bootstrap.py
+```
+
+bootstrap then puts a short rules block at the top of that folder's `CLAUDE.local.md`, which Claude Code loads only there:
+
+- what others read (tracked files, commits, PRs, review reports) follows the repo's language, style and formats, not caveman
+- tracked agent files (`CLAUDE.md`, `AGENTS.md`, `.claude/`) change only when asked
+- personal notes go in `CLAUDE.local.md`, never in tracked files
+
+Your notes below the block are kept. Delete `.lean-team` and the next run removes the block. Nothing in the repo itself changes, and other folders pay no tokens for it.
 
 ```
 python .lean/bootstrap.py              apply to every folder
@@ -43,7 +63,7 @@ Claude Code reads settings at startup, before the session-start hook runs. So th
 2. `python .lean/bootstrap.py`
 3. open Claude in it: it is guarded from the first session
 
-If you skip step 2, the hook sets the folder up during the first session, even if the folder is empty. The agent then tells you, in its first reply, to exit and reopen Claude Code. The guards apply from the second session.
+If you skip step 2, the hook sets the folder up during the first session, even if the folder is empty. The same happens for a deeper folder: inside a git repo Claude Code reads the repo's `.claude/`, so nothing is needed; elsewhere the hook sets up the folder the session opened in. The agent then tells you, in its first reply, to exit and reopen Claude Code. The guards apply from the second session.
 
 ### Temp folder cleanup
 
