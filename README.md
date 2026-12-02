@@ -34,7 +34,7 @@ The goal of this repository is to reduce that cost and keep it contained, every 
 | **Automatic setup of new projects** | A `SessionStart` hook runs [`bootstrap.py`](workspace/README.md#bootstrappy): a folder you create gets the guard settings by itself, and if they are new for the folder you opened, the agent tells you to restart the session. Settings are not inherited by sub-folders in Claude Code, so each project needs its own copy |
 | **One small `CLAUDE.md`** | General rules only, in terse "caveman" style, about 1 KB. Project-specific notes go in that project's own file and load only there |
 | **No auto-memory** | The memory system prompt costs tokens in every session, notes live in files you control instead |
-| **A trimmed caveman** | [caveman](https://github.com/juliusbrussee/caveman) makes answers shorter. It’s a fantastic repo, but it comes with things that many people don’t use, plugin skills cannot be hidden one by one, so `fetch_caveman.py` keeps only the mode and a few commands|
+| **A trimmed caveman, only inside** | [caveman](https://github.com/juliusbrussee/caveman) makes answers shorter. It’s a fantastic repo, but it comes with things that many people don’t use, plugin skills cannot be hidden one by one, so `fetch_caveman.py` keeps only the mode and a few commands. It is on in the workspace and off outside, where a caveman you already use keeps working |
 
 ## Measured on test workspace
 
@@ -63,7 +63,7 @@ On macOS / Linux type `python3` (the hook is written with `python3` too).
 
 | Clash | Choices (recommended first) |
 |---|---|
-| another caveman plugin is enabled | disable it (it stays installed) / abort |
+| another caveman plugin is enabled | turn it off only inside the root (outside it stays as it is) / disable it everywhere (it stays installed) / abort |
 | caveman is already on outside the workspace | keep it everywhere / workspace only |
 | auto-memories exist for projects in the workspace | migrate them into each project's `CLAUDE.local.md` / keep auto-memory / drop |
 | the workspace already has its own `CLAUDE.md` | append the rules block (marked, refreshed on re-runs) / keep yours untouched |

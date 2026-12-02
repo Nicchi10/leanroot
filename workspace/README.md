@@ -26,6 +26,7 @@ What it sets:
 | `autoMemoryEnabled: false` | Notes live in each project's `CLAUDE.local.md` instead. Not set when `auto_memory` is true |
 | `plansDirectory: .plans` | Plan-mode files stay in `<project>/.plans` (git-excluded) instead of `~/.claude/plans` |
 | caveman marketplace + plugin | Enabled in each folder |
+| plugins in `disabled_in_root` (config) | Disabled in each folder, e.g. another caveman you keep using outside the root: inside, only the workspace's tools run |
 
 `CLAUDE.md` is inherited by sub-folders, so it lives once, in the root.
 
@@ -62,7 +63,7 @@ Claude Code reads settings at startup, before the session-start hook runs. So th
 2. `python .lean/bootstrap.py`
 3. open Claude in it: it is guarded from the first session
 
-If you skip step 2, the hook sets the folder up during the first session, even if the folder is empty. The agent then tells you, in its first reply, to exit and reopen Claude Code. The guards apply from the second session.
+If you skip step 2, the hook sets the folder up during the first session, even if the folder is empty. The same happens for a deeper folder: inside a git repo Claude Code reads the repo's `.claude/`, so nothing is needed; elsewhere the hook sets up the folder the session opened in. The agent then tells you, in its first reply, to exit and reopen Claude Code. The guards apply from the second session.
 
 ### Temp folder cleanup
 

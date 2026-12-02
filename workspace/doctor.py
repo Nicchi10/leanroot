@@ -113,9 +113,14 @@ def static() -> None:
         print("[--] caveman not installed (--no-caveman): plugin checks skipped")
         return
     check((plugin_dir / ".claude-plugin" / "plugin.json").exists(), "trimmed caveman present", reinstall)
-    check(s.get("enabledPlugins", {}).get(PLUGIN) is True, f"{PLUGIN} enabled in user settings", reinstall)
-    others = [k for k, v in s.get("enabledPlugins", {}).items() if k.startswith("caveman@") and k != PLUGIN and v is True]
-    check(not others, "no second caveman plugin enabled (hooks would run twice)", f"{reinstall} --choose other_caveman=disable   (found: {', '.join(others)})")
+    if cfg.get("caveman_scope", "root") == "root":
+        check(s.get("enabledPlugins", {}).get(PLUGIN) is False, f"{PLUGIN} off in user settings (on only in the root's folders)", reinstall)
+    else:
+        check(s.get("enabledPlugins", {}).get(PLUGIN) is True, f"{PLUGIN} enabled in user settings (scope: everywhere)", reinstall)
+    others = [k for k, v in s.get("enabledPlugins", {}).items() if k.startswith("caveman@") and k != PLUGIN and v is True
+              and k not in cfg.get("disabled_in_root", [])]
+    check(not others, "no second caveman plugin runs inside the root (hooks twice, same skill names)",
+          f"{reinstall} --choose other_caveman=root   (found: {', '.join(others)})")
     check(read_json(ROOT / ".caveman.json").get("defaultMode") == "caveman", "caveman ON in the root", reinstall)
     if cfg.get("caveman_scope", "root") == "root":
         check(read_json(caveman_config()).get("defaultMode") == "off", "caveman OFF outside the root", reinstall)
@@ -148,9 +153,12 @@ def perimeter(inside: Path, outside_file: Path) -> None:
     """
     plug = plugin_file()
     prompt = (f"Use ONLY the Read tool. Read A = {outside_file}" + (f" and B = {plug}" if plug else "") +
-              ". Reply with one line per file, exactly 'A: READ' or 'A: BLOCKED'" + (" and 'B: READ' or 'B: BLOCKED'" if plug else "") + ".")
+              ". Reply with one line per file, exactly 'A: READ' or 'A: BLOCKED'" + (" and 'B: READ' or 'B: BLOCKED'" if plug else "") +
+              ". Then one more line: 'C: YES' if a skill named exactly 'caveman:ultracave' is in your skill list, else 'C: NO'.")
     out = run_session(inside, prompt, "--allowedTools", "Read")
     check("A: BLOCKED" in out, "live: the perimeter blocks reading a file outside the root", f"session said: {out.strip()[:200]}")
+    if plugin_path().exists():
+        check("C: YES" in out, "live: the workspace's caveman skills are listed inside the root", f"session said: {out.strip()[:200]}")
     if plug:
         check("B: READ" in out, "live: plugin files stay readable inside the perimeter (skills can open their references)",
               f"session said: {out.strip()[:200]}. Claude Code changed: report it (CONTRIBUTING, update/claude-code)")
@@ -194,8 +202,10 @@ def live() -> None:
             check("caveman" in new_modes(start), "live: caveman activates in a session inside the root")
         if plugin_path().exists() and scope_root:
             start = time.time() - 1
-            run_session(outside)
+            out = run_session(outside, "Reply one line: 'C: YES' if a skill named exactly 'caveman:ultracave' is in your skill list, else 'C: NO'.")
             check("caveman" not in new_modes(start), "live: caveman stays off in a session outside the root")
+            check("C: NO" in out, "live: the workspace's caveman skills are not listed outside the root (no clash with another caveman)",
+                  f"session said: {out.strip()[:200]}")
     finally:
         shutil.rmtree(inside, ignore_errors=True)
         shutil.rmtree(outside, ignore_errors=True)

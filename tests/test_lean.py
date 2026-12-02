@@ -206,6 +206,61 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.hook(proj), "", "only git excludes were missing: nothing to restart for")
         self.assertIn("CLAUDE.local.md", self.excludes(proj))
 
+    def test_language_kept_on_rerun(self):
+        self.install("--language", "Italiano")
+        self.install()
+        self.assertIn("Reply in Italiano", (self.root / "CLAUDE.md").read_text(encoding="utf-8"))
+        self.install("--language", "English")
+        self.assertIn("Reply in English", (self.root / "CLAUDE.md").read_text(encoding="utf-8"))
+
+    def test_other_caveman_off_only_in_root(self):
+        # an already registered trimmed copy outside the root: install shares it, so no network fetch
+        shared = self.tmp / "shared-caveman"
+        (shared / ".claude-plugin").mkdir(parents=True)
+        (shared / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
+        (shared / "MODIFICATIONS.md").write_text("caveman-lean\n", encoding="utf-8")
+        user = {"enabledPlugins": {"caveman@other": True},
+                "extraKnownMarketplaces": {"caveman-lean": {"source": {"source": "directory", "path": str(shared)}}}}
+        (self.home / ".claude" / "settings.json").write_text(json.dumps(user), encoding="utf-8")
+        r = self.run_py(REPO / "install.py", self.root, "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("clash [other_caveman]", r.stdout)
+        self.assertTrue(self.settings()["enabledPlugins"]["caveman@other"], "still on outside the root")
+        for folder in (self.root, self.root / "proj"):
+            self.assertIs(self.local_settings(folder)["enabledPlugins"]["caveman@other"], False)
+        r = self.run_py(REPO / "install.py", self.root, "--yes", "--no-cli")
+        self.assertNotIn("clash [other_caveman]", r.stdout, "decided once, not asked again")
+        self.assertIs(self.settings()["enabledPlugins"]["caveman@caveman-lean"], False, "the workspace's caveman: off outside")
+        self.assertIs(self.local_settings(self.root / "proj")["enabledPlugins"]["caveman@caveman-lean"], True, "on inside")
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.root / "proj" / ".claude").exists())
+        self.assertTrue(self.settings()["enabledPlugins"]["caveman@other"])
+
+    def test_hook_guards_deep_folder(self):
+        self.install()
+        deep = self.root / "proj" / "sub" / "deeper"
+        deep.mkdir(parents=True)
+        out = json.loads(self.hook(deep))
+        self.assertIn("reopen claude code", out["hookSpecificOutput"]["additionalContext"].lower())
+        self.assertTrue(self.local_settings(deep)["permissions"]["blockReadsOutsideWorkingDirectories"])
+        (self.root / "proj" / "node_modules" / "x").mkdir(parents=True)
+        self.hook(self.root / "proj" / "node_modules" / "x")
+        self.assertFalse((self.root / "proj" / "node_modules" / "x" / ".claude").exists(), "SKIP folders stay untouched")
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((deep / ".claude").exists(), "uninstall finds deep folders too")
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_hook_deep_folder_in_repo_uses_repo_settings(self):
+        proj = self.root / "proj"
+        self.git(proj, "init", "-q")
+        self.install()
+        deep = proj / "src" / "x"
+        deep.mkdir(parents=True)
+        self.assertEqual(self.hook(deep), "", "the repo's own settings reach it: nothing to do")
+        self.assertFalse((deep / ".claude").exists())
+
     # uninstall
 
     def test_uninstall_restores_user_files(self):

@@ -1,7 +1,7 @@
 """
 Install the lean workspace into a folder (Windows, macOS or Linux, Python 3.9+, git, Node, Claude Code)
 
-    python install.py <workspace-root> [--language English] [--no-caveman] [--tmp-in-root] [--dry-run] [--yes] [--choose KEY=VALUE ...]
+    python install.py <workspace-root> [--language English (saved: re-runs keep it)] [--no-caveman] [--tmp-in-root] [--dry-run] [--yes] [--choose KEY=VALUE ...]
 
     python install.py <workspace-root> --uninstall [--yes] [--dry-run] [--no-cli]
 
@@ -138,6 +138,20 @@ def project_folders(root: Path) -> list[Path]:
     return out
 
 
+def guarded_folders(root: Path) -> list[Path]:
+    """
+    project_folders() plus deeper folders the hook set up because a session opened there, SKIP folders pruned
+    """
+    out = [f for f in project_folders(root) if (f / ".claude" / "settings.local.json").exists()]
+    for dirpath, dirnames, _ in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP and not d.startswith(".")]
+        d = Path(dirpath)
+        f = d / ".claude" / "settings.local.json"
+        if d not in out and f.exists() and read_json(f).get("plansDirectory") == ".plans":   # bootstrap writes it in every folder
+            out.append(d)
+    return out
+
+
 def project_cwd(d: Path):
     """
     The folder a ~/.claude/projects entry belongs to, read from its transcripts
@@ -183,14 +197,16 @@ def find_conflicts(root: Path, with_caveman: bool, tmp_in_root: bool) -> tuple[l
             notes.append("CLAUDE_CODE_TMPDIR is also set in your environment: remove it there if temp files still land outside the root")
 
     if with_caveman:
-        others = [k for k, v in settings.get("enabledPlugins", {}).items() if k.startswith("caveman@") and k != PLUGIN and v is True]
+        others = [k for k, v in settings.get("enabledPlugins", {}).items() if k.startswith("caveman@") and k != PLUGIN and v is True
+                  and k not in saved.get("disabled_in_root", [])]
         facts["other_caveman"] = others
         if others:
             conflicts.append({
-                "key": "other_caveman", "recommended": "disable",
+                "key": "other_caveman", "recommended": "root",
                 "title": f"another caveman plugin is enabled: {', '.join(others)}",
-                "why": "two caveman plugins run every hook twice and inject the rules twice",
-                "options": {"disable": "disable it in ~/.claude/settings.json (it stays installed; re-enable any time)", 
+                "why": "inside the root only the workspace's caveman should run: two plugins can run hooks twice and share skill names",
+                "options": {"root": "turn it off only inside the root (each folder's settings.local.json), outside it stays as it is",
+                            "disable": "disable it everywhere in ~/.claude/settings.json (it stays installed; re-enable any time)",
                             "abort": "stop here and change nothing"}})
 
         mode = read_json(caveman_config()).get("defaultMode")
@@ -484,8 +500,10 @@ def user_settings(root: Path, plugin_dir: Path | None, decisions: dict, facts: d
                 say(f"{k} disabled (still installed: `claude plugin enable {k}` restores it)")
         facts["old_marketplace_path"] = d.get("extraKnownMarketplaces", {}).get(MARKETPLACE, {}).get("source", {}).get("path")
         d.setdefault("extraKnownMarketplaces", {})[MARKETPLACE] = {"source": {"source": "directory", "path": str(plugin_dir)}}
-        d.setdefault("enabledPlugins", {})[PLUGIN] = True
-        say(f"plugin {PLUGIN} enabled")
+        everywhere = facts.get("caveman_scope") == "everywhere"
+        d.setdefault("enabledPlugins", {})[PLUGIN] = everywhere
+        say(f"plugin {PLUGIN} " + ("enabled everywhere" if everywhere else
+                                   "registered, off outside the root (bootstrap turns it on in each folder of the root)"))
         script = plugin_dir / "src" / "hooks" / statusline_script()
         stable = CLAUDE / "hooks" / statusline_script()
         if "statusLine" in d:
@@ -517,10 +535,13 @@ def claude_cli(plugin_dir: Path, facts: dict, dry: bool) -> None:
         say(f"claude {' '.join(args[:3])}: {'ok' if r.returncode == 0 else 'FAILED ' + (r.stderr or r.stdout).strip()[:200]}")
 
 
-def save_config(root: Path, decisions: dict, facts: dict, with_caveman: bool, tmp_in_root: bool, dry: bool) -> None:
+def save_config(root: Path, decisions: dict, facts: dict, with_caveman: bool, tmp_in_root: bool, language: str, dry: bool) -> None:
     path = config_path(root)
     cfg = saved_config(root)
     cfg["source"] = str(HERE)   # doctor.py compares the installed tools with this repo
+    cfg["language"] = language   # re-runs without --language keep it
+    if decisions.get("other_caveman") == "root":
+        cfg["disabled_in_root"] = sorted(set(cfg.get("disabled_in_root", [])) | set(facts.get("other_caveman", [])))
     if tmp_in_root:
         cfg["tmp_in_root"] = decisions.get("tmpdir") != "keep"
     if with_caveman:
@@ -638,6 +659,9 @@ def clean_folder_settings(folder: Path, root: Path, dry: bool) -> bool:
         del data["plansDirectory"]
     data.get("extraKnownMarketplaces", {}).pop(MARKETPLACE, None)
     data.get("enabledPlugins", {}).pop(PLUGIN, None)
+    for plugin in saved_config(root).get("disabled_in_root", []):
+        if data.get("enabledPlugins", {}).get(plugin) is False:
+            del data["enabledPlugins"][plugin]
     prune(data)
     if json.dumps(data, sort_keys=True) == before:
         return False
@@ -713,7 +737,7 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
     tmp = settings.get("env", {}).get("CLAUDE_CODE_TMPDIR")
     tmp_ours = under(tmp, root)
     has_hook = any(our_hook(h.get("command"), root) for e in settings.get("hooks", {}).get("SessionStart", []) for h in e.get("hooks", []))
-    folders = [f for f in project_folders(root) if (f / ".claude" / "settings.local.json").exists()] if root.is_dir() else []
+    folders = guarded_folders(root) if root.is_dir() else []
     teams = [f for f in project_folders(root) if TEAM_START in ((f / "CLAUDE.local.md").read_text(encoding="utf-8")
                                                                 if (f / "CLAUDE.local.md").exists() else "")] if root.is_dir() else []
 
@@ -811,7 +835,7 @@ def main() -> int:
     except Exception:
         pass
     argv = sys.argv[1:]
-    language = "English"
+    language = None
     choices = {}
     while "--language" in argv or "--choose" in argv:
         flag = "--language" if "--language" in argv else "--choose"
@@ -838,9 +862,11 @@ def main() -> int:
     check_root(root)
     # once chosen, --tmp-in-root sticks: re-runs without the flag keep it
     tmp_in_root = "--tmp-in-root" in flags or saved_config(root).get("tmp_in_root") is True
+    language = language or saved_config(root).get("language") or "English"
     print(f"Workspace root: {root}{'  (dry run: nothing is changed)' if dry else ''}")
 
     decisions, facts = preflight(root, with_caveman, tmp_in_root, choices, "--yes" in flags, dry)
+    facts["caveman_scope"] = decisions.get("caveman_scope") or saved_config(root).get("caveman_scope", "root")
 
     copy_tools(root, language, decisions, dry)
     if decisions.get("memory") == "migrate":
@@ -851,8 +877,18 @@ def main() -> int:
     shared = plugin_dir is not None and not under(str(plugin_dir), root)
     if plugin_dir and "--no-cli" not in flags and not shared:   # a shared copy is already installed
         claude_cli(plugin_dir, facts, dry)
-    save_config(root, decisions, facts, with_caveman, tmp_in_root, dry)
-    if not dry:
+        if facts["caveman_scope"] != "everywhere":   # `claude plugin install` enables it for the user: back to root only
+            s = read_json(CLAUDE / "settings.json")
+            if s.get("enabledPlugins", {}).get(PLUGIN) is not False:
+                s.setdefault("enabledPlugins", {})[PLUGIN] = False
+                write_json(CLAUDE / "settings.json", s, dry)
+    save_config(root, decisions, facts, with_caveman, tmp_in_root, language, dry)
+    if dry:
+        folders = [f.relative_to(root).as_posix() or "." for f in project_folders(root) if any(c.name != ".claude" for c in f.iterdir())]
+        off = ", ".join(facts.get("other_caveman", [])) if decisions.get("other_caveman") == "root" else ""
+        say("bootstrap.py would merge the guard settings into .claude/settings.local.json of: " + ", ".join(folders) +
+            " (git repos among them: .plans/, settings.local.json, CLAUDE.local.md git-excluded)" + (f"; {off} turned off there" if off else ""))
+    else:
         migrate_flat_layout(root, plugin_dir)
         hide_framework(root)
         subprocess.run([sys.executable, str(lean(root) / "bootstrap.py")], check=False)

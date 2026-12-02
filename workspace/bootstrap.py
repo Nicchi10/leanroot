@@ -8,7 +8,7 @@ and every git repo one level deeper get their own .claude/settings.local.json (g
   - the root is a working directory everywhere, so projects can read siblings
   - Claude's auto-memory is off: notes live in each project's CLAUDE.md (unless .lean/config.json says "auto_memory": true)
   - plan-mode files go to <project>/.plans (git-excluded) instead of ~/.claude/plans
-  - the plugins in PLUGINS are enabled
+  - the plugins in PLUGINS are enabled, those in .lean/config.json "disabled_in_root" disabled (they stay on outside the root)
   - .plans/, settings.local.json and CLAUDE.local.md are git-excluded in every repo; a settings.local.json or CLAUDE.local.md that
     git tracks is never edited (the folder is reported as not guarded)
   - a folder with an empty `.lean-team` file is a team repo: its CLAUDE.local.md gets the team rules block (removed with the file)
@@ -51,6 +51,7 @@ def load_config() -> dict:
       auto_memory: true keeps Claude's auto-memory on
       unguarded:   folders (relative to the root) that legitimately read outside it: no perimeter forced there
       plugin_dir:  the caveman copy in use; another workspace's when several share one (one plugin per machine)
+      disabled_in_root: user-level plugins turned off inside the root (another caveman): only the workspace's tools run here
     """
     try:
         cfg = json.loads((LEAN / "config.json").read_text(encoding="utf-8"))
@@ -58,7 +59,8 @@ def load_config() -> dict:
         cfg = {}
     return {"auto_memory": cfg.get("auto_memory") is True,
             "unguarded": {norm(u).strip("/") for u in cfg.get("unguarded", []) if isinstance(u, str)},
-            "plugin_dir": cfg.get("plugin_dir") or str(LEAN / "plugins" / "caveman")}
+            "plugin_dir": cfg.get("plugin_dir") or str(LEAN / "plugins" / "caveman"),
+            "disabled_in_root": [p for p in cfg.get("disabled_in_root", []) if isinstance(p, str)]}
 
 
 CONFIG = load_config()
@@ -226,6 +228,10 @@ def apply(folder: Path, check: bool) -> tuple[bool, bool, list[str]]:
         if enabled.get(plugin) is not True:
             enabled[plugin] = True
             written = True
+    for plugin in CONFIG["disabled_in_root"]:
+        if enabled.get(plugin) is not False:
+            enabled[plugin] = False
+            written = True
 
     if written and not check:
         path.parent.mkdir(exist_ok=True)
@@ -320,15 +326,17 @@ def hook() -> int:
         return 0
     try:
         folders = targets()
-        # a brand-new (still empty) direct subfolder opened in Claude: guard it now, targets() skips empty ones
-        if cwd.parent == ROOT and cwd not in folders and cwd.name not in SKIP and not cwd.name.startswith("."):
-            folders.append(cwd)
+        # the session's own folder, wherever it is in the root: Claude Code reads .claude/ of the git repo holding it, else of the
+        # folder itself (not of its parents). Covers brand-new empty folders and deep ones targets() does not reach
+        own = next((d for d in [cwd, *cwd.parents] if (d / ".git").exists() and (d == ROOT or ROOT in d.parents)), cwd)
+        if own not in folders and not any(p.name in SKIP or p.name.startswith(".") for p in [own, *own.parents] if ROOT in p.parents):
+            folders.append(own)
         changed_paths, warnings = [], []
         for f in folders:
             changed, _, notes = apply(f, False)   # exclude-only edits stay silent: nothing to restart for
             if changed:
                 changed_paths.append(f)
-            if f == cwd:
+            if f == own:
                 warnings = [n for n in notes if n.startswith("NOT GUARDED")]
         clean_tmp()   # silent: at most once a day
     except Exception as exc:  # report, never block the session
@@ -339,7 +347,7 @@ def hook() -> int:
     changed = [f.relative_to(ROOT).as_posix() or "." for f in changed_paths]
     msgs = ["workspace bootstrap: updated " + ", ".join(changed) + " (active from the next session)"] if changed else []
     out = {"systemMessage": " | ".join(msgs + ["workspace bootstrap: " + w for w in warnings])}
-    if cwd in changed_paths:
+    if own in changed_paths:
         # this session started before its settings existed: have the agent tell the user to restart
         out["hookSpecificOutput"] = {
             "hookEventName": "SessionStart",
