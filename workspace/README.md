@@ -29,6 +29,25 @@ What it sets:
 
 `CLAUDE.md` is inherited by sub-folders, so it lives once, in the root.
 
+In every git repo it also adds `.plans/`, `.claude/settings.local.json` and `CLAUDE.local.md` to `.git/info/exclude` (local, never committed), so `git add .` can't pick them up. If git already tracks `settings.local.json` or `CLAUDE.local.md`, bootstrap never edits it: the file belongs to the repo. A tracked `settings.local.json` leaves the folder unguarded, and `--check`, `doctor.py` and the session-start message say so.
+
+### Team repos
+
+A repo shared with others has its own `CLAUDE.md`, `.claude/` and formats. To mark it, put an empty `.lean-team` file in its folder (git-excluded, the team never sees it):
+
+```
+touch <project>/.lean-team          # Windows: type nul > <project>\.lean-team
+python .lean/bootstrap.py
+```
+
+bootstrap then puts a short rules block at the top of that folder's `CLAUDE.local.md`, which Claude Code loads only there:
+
+- what others read (tracked files, commits, PRs, review reports) follows the repo's language, style and formats, not caveman
+- tracked agent files (`CLAUDE.md`, `AGENTS.md`, `.claude/`) change only when asked
+- personal notes go in `CLAUDE.local.md`, never in tracked files
+
+Your notes below the block are kept. Delete `.lean-team` and the next run removes the block. Nothing in the repo itself changes, and other folders pay no tokens for it.
+
 ```
 python .lean/bootstrap.py              apply to every folder
 python .lean/bootstrap.py --check      report only (exit 1 if something is pending)

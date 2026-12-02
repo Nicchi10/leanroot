@@ -57,6 +57,8 @@ PLUGIN = "caveman@caveman-lean"
 MARKETPLACE = "caveman-lean"
 MARK_START = "<!-- lean-workspace:start -->"
 MARK_END = "<!-- lean-workspace:end -->"
+TEAM_START = "<!-- lean-team:start -->"    # same markers as workspace/bootstrap.py
+TEAM_END = "<!-- lean-team:end -->"
 SKIP = {".git", ".claude", ".lean", ".plugins", "node_modules", "venv", ".venv", "__pycache__"}
 LEAN = ".lean"                     # <root>/.lean holds every file of the framework
 LEGACY_TOOL_MARKS = ("Bootstrap the workspace guardrails", "Bootstrap NG10 agent guardrails",
@@ -649,6 +651,23 @@ def clean_folder_settings(folder: Path, root: Path, dry: bool) -> bool:
     return True
 
 
+def remove_team_block(folder: Path, dry: bool) -> bool:
+    """
+    Take bootstrap.py's team block out of <folder>/CLAUDE.local.md (the user's notes stay; a file left empty is deleted)
+    """
+    path = folder / "CLAUDE.local.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    if TEAM_START not in text or TEAM_END not in text:
+        return False
+    rest = re.sub(r"\n*" + re.escape(TEAM_START) + r".*?" + re.escape(TEAM_END) + r"\n*", "\n", text, flags=re.S).strip()
+    if not dry:
+        if rest:
+            path.write_text(rest + "\n", encoding="utf-8")
+        else:
+            path.unlink()
+    return True
+
+
 def remove_rules_block(root: Path, dry: bool) -> str | None:
     target = root / "CLAUDE.md"
     if not target.exists():
@@ -695,6 +714,8 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
     tmp_ours = under(tmp, root)
     has_hook = any(our_hook(h.get("command"), root) for e in settings.get("hooks", {}).get("SessionStart", []) for h in e.get("hooks", []))
     folders = [f for f in project_folders(root) if (f / ".claude" / "settings.local.json").exists()] if root.is_dir() else []
+    teams = [f for f in project_folders(root) if TEAM_START in ((f / "CLAUDE.local.md").read_text(encoding="utf-8")
+                                                                if (f / "CLAUDE.local.md").exists() else "")] if root.is_dir() else []
 
     print(f"Uninstall from {root}{'  (dry run: nothing is changed)' if dry else ''}\n")
     plan = []
@@ -706,6 +727,8 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
         plan.append(f"remove plugin {PLUGIN}, its marketplace and the caveman status line")
     if folders:
         plan.append("settings.local.json: remove the guard settings in " + ", ".join(f.relative_to(root).as_posix() or "." for f in folders))
+    if teams:
+        plan.append("CLAUDE.local.md: remove the team block in " + ", ".join(f.relative_to(root).as_posix() or "." for f in teams))
     if root.is_dir():
         plan.append(f"remove the rules block from CLAUDE.md, the .caveman.json install.py wrote, and {LEAN}/")
     if not plan:
@@ -715,7 +738,7 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
         print(f"  - {p}")
     if plugin_ours and others:
         print(f"\n  note: {', '.join(map(str, others))} use(s) this caveman copy: run install.py on it afterwards to give it its own")
-    print("  kept: projects, their CLAUDE.local.md, chat history (forget.py), ~/.claude/backups")
+    print("  kept: projects, your notes in CLAUDE.local.md, .lean-team files, chat history (forget.py), ~/.claude/backups")
     if dry:
         return 0
     if not yes:
@@ -762,6 +785,9 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
     for f in folders:
         if clean_folder_settings(f, root, dry):
             say(f"guard settings removed: {f.relative_to(root).as_posix() or '.'}")
+    for f in teams:
+        if remove_team_block(f, dry):
+            say(f"team block removed: {f.relative_to(root).as_posix() or '.'}/CLAUDE.local.md")
     if root.is_dir():
         for msg in (remove_rules_block(root, dry), restore_caveman_json(root, dry)):
             if msg:

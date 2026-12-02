@@ -105,6 +105,7 @@ This command allows you to remove the entire test installation, as if it had nev
 | **New project folder** | 1. create it and put a file in it (a README is enough) - 2. **`python .lean/bootstrap.py` - 3. open Claude in it |
 | Daily work | open Claude inside any project of the workspace |
 | Project notes | `<project>/CLAUDE.local.md` (template: `templates/project-CLAUDE.local.md`), git-excluded |
+| Repo shared with a team | empty `.lean-team` file in it, then `python .lean/bootstrap.py`: team formats win over caveman there, the repo's files stay untouched ([details](workspace/README.md#team-repos)) |
 | Updated this repo (`git pull`) | `python install.py <path/to/workspace>` again: the tools in `.lean/` are copies (`doctor.py` tells you when they are stale) |
 | Something feels off | `python .lean/doctor.py` (add `--live` for a real session test) |
 | Deleted a project | `python .lean/forget.py "<path>"` |

@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). The version lives in `VERSION`: `install.py` copies it into `<workspace>/.lean/`, and `doctor.py` reports when the installed tools differ from the repo they came from.
 
+## 0.2.0
+
+- `bootstrap.py`: team repos. An empty `.lean-team` file in a folder adds a rules block to its `CLAUDE.local.md` (team formats win over caveman, tracked agent files untouched), removing the file removes the block
+- `bootstrap.py`: `.claude/settings.local.json` and `CLAUDE.local.md` git-excluded in every repo, like `.plans/`, a copy git tracks is never edited, and the folder is reported as not guarded
+- `bootstrap.py`: a session no longer asks for a restart when only git excludes were added
+- `doctor.py --live`: checks that the perimeter blocks a read outside the root and that plugin files stay readable (skills open their references there)
+- `install.py --uninstall`: removes the team block, keeps your notes and the `.lean-team` files
+
 ## 0.1.0
 
 First versioned release.

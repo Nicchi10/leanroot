@@ -143,6 +143,69 @@ class Workspace(unittest.TestCase):
         self.assertTrue(old.exists())
         self.assertEqual(list(self.outside.iterdir()), [], "nothing written outside the root")
 
+    # team marker and git
+
+    def git(self, folder: Path, *args) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=folder, check=True, capture_output=True)
+
+    def excludes(self, folder: Path) -> list[str]:
+        return (folder / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_team_marker_adds_and_removes_block(self):
+        proj = self.root / "proj"
+        self.git(proj, "init", "-q")
+        notes = "# proj - local notes\n\nmine\n"
+        (proj / "CLAUDE.local.md").write_text(notes, encoding="utf-8")
+        (proj / ".lean-team").write_text("", encoding="utf-8")
+        self.install()
+        text = (proj / "CLAUDE.local.md").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("<!-- lean-team:start -->"), text)
+        self.assertIn("mine", text)
+        for entry in (".plans/", ".claude/settings.local.json", "CLAUDE.local.md", ".lean-team"):
+            self.assertIn(entry, self.excludes(proj))
+        self.assertNotIn("lean-team", (self.root / "CLAUDE.local.md").read_text(encoding="utf-8")
+                         if (self.root / "CLAUDE.local.md").exists() else "", "no marker in the root: no block there")
+        (proj / ".lean-team").unlink()
+        self.run_py(self.root / ".lean" / "bootstrap.py")
+        self.assertEqual((proj / "CLAUDE.local.md").read_text(encoding="utf-8"), notes)
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_team_block_alone_and_uninstall(self):
+        proj = self.root / "proj"
+        (proj / ".lean-team").write_text("", encoding="utf-8")
+        self.install()
+        self.assertTrue((proj / "CLAUDE.local.md").exists())
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((proj / "CLAUDE.local.md").exists(), "file held only the block: deleted")
+        self.assertTrue((proj / ".lean-team").exists(), "the marker is the user's")
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_tracked_settings_never_edited(self):
+        proj = self.root / "proj"
+        self.git(proj, "init", "-q")
+        (proj / ".claude").mkdir()
+        tracked = '{"enabledPlugins": {"team@x": true}}\n'
+        (proj / ".claude" / "settings.local.json").write_text(tracked, encoding="utf-8")
+        self.git(proj, "add", "-f", ".claude/settings.local.json")   # -f: a global ignore may list it
+        self.git(proj, "commit", "-qm", "init")
+        self.install()
+        self.assertEqual((proj / ".claude" / "settings.local.json").read_text(encoding="utf-8"), tracked)
+        r = self.run_py(self.root / ".lean" / "bootstrap.py", "--check")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("UNGUARD  proj", r.stdout)
+        self.assertIn("NOT GUARDED", json.loads(self.hook(proj))["systemMessage"])
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_exclude_only_change_needs_no_restart(self):
+        proj = self.root / "proj"
+        self.git(proj, "init", "-q")
+        self.install()
+        (proj / ".git" / "info" / "exclude").write_text("", encoding="utf-8")
+        self.assertEqual(self.hook(proj), "", "only git excludes were missing: nothing to restart for")
+        self.assertIn("CLAUDE.local.md", self.excludes(proj))
+
     # uninstall
 
     def test_uninstall_restores_user_files(self):

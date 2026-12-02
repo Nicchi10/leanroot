@@ -9,6 +9,9 @@ and every git repo one level deeper get their own .claude/settings.local.json (g
   - Claude's auto-memory is off: notes live in each project's CLAUDE.md (unless .lean/config.json says "auto_memory": true)
   - plan-mode files go to <project>/.plans (git-excluded) instead of ~/.claude/plans
   - the plugins in PLUGINS are enabled
+  - .plans/, settings.local.json and CLAUDE.local.md are git-excluded in every repo; a settings.local.json or CLAUDE.local.md that
+    git tracks is never edited (the folder is reported as not guarded)
+  - a folder with an empty `.lean-team` file is a team repo: its CLAUDE.local.md gets the team rules block (removed with the file)
   - .lean/tmp is kept clean (at most once a day): what shell tools left there and orphan session scratchpads,
     untouched for tmp_max_age_days (default 7), are deleted
 
@@ -27,7 +30,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -92,6 +97,57 @@ def outside_rules(perms: dict) -> list[str]:
 
 
 PLANS_DIR = ".plans"
+# Files bootstrap writes or the user keeps private: excluded from git in every repo (local .git/info/exclude, never committed)
+PRIVATE = [PLANS_DIR + "/", ".claude/settings.local.json", "CLAUDE.local.md"]
+
+# Team marker: an empty `.lean-team` file in a folder = repo shared with others. bootstrap then puts TEAM_BLOCK at the top of that
+# folder's CLAUDE.local.md removing the file removes the block
+TEAM_MARK = ".lean-team"
+TEAM_START = "<!-- lean-team:start -->"
+TEAM_END = "<!-- lean-team:end -->"
+TEAM_BLOCK = f"""{TEAM_START}
+## Team repo (`{TEAM_MARK}`)
+Shared with a team. These rules win over the workspace style rules:
+- What others read (tracked files, commit messages, PR text and comments, review reports): this repo's language, style and formats (see its CONTRIBUTING/README). No caveman style there
+- Tracked agent files (`CLAUDE.md`, `AGENTS.md`, `.claude/`): change only when asked, keep their style
+- Personal notes: this file, below this block. Never in tracked files
+{TEAM_END}
+"""
+
+
+def tracked(folder: Path, rel: str) -> bool:
+    """
+    True if `rel` (relative to folder) exists and git tracks it: bootstrap never edits a file that belongs to the repo
+    """
+    if not (folder / rel).exists() or not shutil.which("git"):
+        return False
+    try:
+        r = subprocess.run(["git", "ls-files", "--error-unmatch", "--", rel], cwd=folder, capture_output=True, timeout=10)
+    except Exception:
+        return False
+    return r.returncode == 0
+
+
+def team_block(folder: Path, check: bool) -> bool:
+    """
+    Add or refresh TEAM_BLOCK in CLAUDE.local.md when the folder has the team marker, remove it when not.
+    A file left with nothing but the block is deleted. True if something changed
+    """
+    path = folder / "CLAUDE.local.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    rest = re.sub(r"\n*" + re.escape(TEAM_START) + r".*?" + re.escape(TEAM_END) + r"\n*", "\n", text, flags=re.S).strip()
+    if (folder / TEAM_MARK).exists():
+        new = TEAM_BLOCK + ("\n" + rest + "\n" if rest else "")
+    else:
+        new = rest + "\n" if rest else ""
+    if new == text:
+        return False
+    if not check:
+        if new:
+            path.write_text(new, encoding="utf-8")
+        else:
+            path.unlink()
+    return True
 
 
 def git_exclude(folder: Path, entry: str, check: bool) -> bool:
@@ -111,55 +167,71 @@ def git_exclude(folder: Path, entry: str, check: bool) -> bool:
     return True
 
 
-def apply(folder: Path, check: bool) -> tuple[bool, list[str]]:
+def apply(folder: Path, check: bool) -> tuple[bool, bool, list[str]]:
+    """
+    Returns (changed, excluded, notes): changed = settings or CLAUDE.local.md written (active from the next session),
+    excluded = only .git/info/exclude entries added (no restart needed), notes = things to review by hand
+    """
+    excluded = False
+    for entry in PRIVATE + ([TEAM_MARK] if (folder / TEAM_MARK).exists() else []):
+        excluded = git_exclude(folder, entry, check) or excluded
+    notes: list[str] = []
+    changed = False
+    if tracked(folder, "CLAUDE.local.md"):
+        notes.append("CLAUDE.local.md is tracked by git: team block not managed (it belongs to the repo)")
+    else:
+        changed = team_block(folder, check)
     path = folder / ".claude" / "settings.local.json"
+    if tracked(folder, ".claude/settings.local.json"):
+        notes.append("NOT GUARDED: .claude/settings.local.json is tracked by git, left untouched. "
+                     "Untrack it (git rm --cached .claude/settings.local.json) or add the folder to `unguarded`")
+        return changed, excluded, notes
     data = {}
     if path.exists():
         data = json.loads(path.read_text(encoding="utf-8") or "{}")
     perms = data.setdefault("permissions", {})
     dirs = perms.setdefault("additionalDirectories", [])
 
-    changed = False
+    written = False
     if not any(Path(d).resolve() == ROOT for d in dirs):
         dirs.append(ROOT_STR)
-        changed = True
+        written = True
     rel = norm(folder.relative_to(ROOT).as_posix()).strip("/")
     if rel not in CONFIG["unguarded"]:
         for key in ("blockReadsOutsideWorkingDirectories", "blockWritesOutsideWorkingDirectories"):
             if perms.get(key) is not True:
                 perms[key] = True
-                changed = True
+                written = True
     if not CONFIG["auto_memory"] and data.get("autoMemoryEnabled") is not False:
         data["autoMemoryEnabled"] = False
-        changed = True
+        written = True
     # plan-mode files stay in the project (default is ~/.claude/plans, outside the workspace)
     if data.get("plansDirectory") != PLANS_DIR:
         data["plansDirectory"] = PLANS_DIR
-        changed = True
-    if git_exclude(folder, PLANS_DIR + "/", check):
-        changed = True
+        written = True
 
     markets = data.setdefault("extraKnownMarketplaces", {})
     enabled = data.setdefault("enabledPlugins", {})
     for name in STALE_MARKETPLACES:
         if markets.pop(name, None) is not None:
-            changed = True
+            written = True
     for plugin in STALE_PLUGINS:
         if enabled.pop(plugin, None) is not None:
-            changed = True
+            written = True
     for name, spec in MARKETPLACES.items():
         if markets.get(name) != spec:
             markets[name] = spec
-            changed = True
+            written = True
     for plugin in PLUGINS:
         if enabled.get(plugin) is not True:
             enabled[plugin] = True
-            changed = True
+            written = True
 
-    if changed and not check:
+    if written and not check:
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return changed, outside_rules(perms)
+    notes += [f"allow rule pointing outside the root: {r}" for r in outside_rules(perms)]
+    return changed or written, excluded, notes
 
 
 def newest_mtime(path: Path) -> float:
@@ -251,15 +323,22 @@ def hook() -> int:
         # a brand-new (still empty) direct subfolder opened in Claude: guard it now, targets() skips empty ones
         if cwd.parent == ROOT and cwd not in folders and cwd.name not in SKIP and not cwd.name.startswith("."):
             folders.append(cwd)
-        changed_paths = [f for f in folders if apply(f, False)[0]]
+        changed_paths, warnings = [], []
+        for f in folders:
+            changed, _, notes = apply(f, False)   # exclude-only edits stay silent: nothing to restart for
+            if changed:
+                changed_paths.append(f)
+            if f == cwd:
+                warnings = [n for n in notes if n.startswith("NOT GUARDED")]
         clean_tmp()   # silent: at most once a day
     except Exception as exc:  # report, never block the session
         print(json.dumps({"systemMessage": f"workspace bootstrap failed: {exc}"}))
         return 0
-    if not changed_paths:
+    if not changed_paths and not warnings:
         return 0
     changed = [f.relative_to(ROOT).as_posix() or "." for f in changed_paths]
-    out = {"systemMessage": "workspace bootstrap: updated " + ", ".join(changed) + " (active from the next session)"}
+    msgs = ["workspace bootstrap: updated " + ", ".join(changed) + " (active from the next session)"] if changed else []
+    out = {"systemMessage": " | ".join(msgs + ["workspace bootstrap: " + w for w in warnings])}
     if cwd in changed_paths:
         # this session started before its settings existed: have the agent tell the user to restart
         out["hookSpecificOutput"] = {
@@ -289,16 +368,17 @@ def main() -> int:
     check = "--check" in sys.argv
     pending = 0
     for folder in targets():
-        changed, flagged = apply(folder, check)
+        changed, excluded, notes = apply(folder, check)
         rel = folder.relative_to(ROOT).as_posix() or "."
-        if changed:
+        unguarded = any(n.startswith("NOT GUARDED") for n in notes)
+        if changed or excluded or unguarded:
             pending += 1
-        status = ("PENDING" if check else "updated") if changed else "ok"
-        print(f"{status:8} {rel}")
-        for rule in flagged:
-            print(f"{'':8}   ! allow rule pointing outside the root: {rule}")
+        status = "UNGUARD" if unguarded else ("PENDING" if check else "updated") if changed or excluded else "ok"
+        print(f"{status:8} {rel}" + ("  (team)" if (folder / TEAM_MARK).exists() else ""))
+        for note in notes:
+            print(f"{'':8}   ! {note}")
     if check and pending:
-        print(f"\n{pending} folder(s) to update: run without --check.")
+        print(f"\n{pending} folder(s) to update or review: run without --check.")
     return 1 if (check and pending) else 0
 
 
