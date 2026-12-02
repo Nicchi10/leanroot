@@ -9,6 +9,9 @@ jobs:
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    # macOS hosted runners often never get acquired (GitHub capacity), the job
+    # dies after ~15 min without running a step. Keep it informative, not blocking.
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     strategy:
       fail-fast: false
       matrix:
