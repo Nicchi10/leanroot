@@ -1,6 +1,6 @@
-This project does not include caveman's source code. `fetch_caveman.py`
-downloads it at install time from its official repository and keeps only part
-of it, on the user's machine.
+This project does not include caveman's or ponytail's source code.
+`fetch_caveman.py` and `fetch_ponytail.py` download them at install time from their official repositories and keep only
+part of them, on the user's machine.
 
 Caveman
 Copyright 2026 Julius Brussee
@@ -11,3 +11,12 @@ The trimmed local copy keeps caveman's own LICENSE and NOTICE files, and its
 MODIFICATIONS.md lists what was removed or changed (Apache-2.0, section 4).
 "caveman" is a name of the upstream project; this project is not affiliated
 with or endorsed by it.
+
+Ponytail
+Copyright (c) 2026 DietrichGebert
+https://github.com/DietrichGebert/ponytail
+Licensed under the MIT License.
+
+The trimmed local copy keeps ponytail's own LICENSE file, and its
+MODIFICATIONS.md lists what was removed or changed. This project is not
+affiliated with or endorsed by ponytail.

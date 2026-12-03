@@ -14,6 +14,7 @@ Pick one of three types and one area under it. Start the title with both, e.g. `
 | `install` | install.py, the preflight, re-runs, migration from older layouts |
 | `bootstrap` | the session-start hook, per-project settings |
 | `caveman` | the trimmed plugin, mode on/off, status line |
+| `ponytail` | the trimmed plugin, mode, skills |
 | `cleanup` | forget.py, `.lean/tmp` cleaning |
 | `os` | something that fails on one system only |
 
@@ -35,6 +36,7 @@ Include: the problem it solves and, for `savings`, how much it saves and how you
 |---|---|
 | `claude-code` | a Claude Code setting or behaviour changed |
 | `caveman` | a new caveman version to fetch |
+| `ponytail` | a new ponytail version to fetch |
 | `docs` | README or CONTRIBUTING out of date, measurements to redo |
 
 Include: what changed, from which version, and a link to the source.
@@ -47,7 +49,7 @@ Name the branch after the area you change plus a short description:
 <area>/<short-description>
 ```
 
-Areas: `install`, `bootstrap`, `doctor`, `forget`, `os` (`lean_os.py`), `caveman` (`fetch_caveman.py`), `templates`, `docs`.
+Areas: `install`, `bootstrap`, `doctor`, `forget`, `os` (`lean_os.py`), `caveman` (`fetch_caveman.py`), `ponytail` (`fetch_ponytail.py`), `templates`, `docs`.
 Examples: `forget/scratchpads-on-linux`, `docs/install-steps`.
 
 ## Pull requests opened with AI agents
@@ -65,7 +67,7 @@ At minimum:
   set `LEAN_HOME` and `LEAN_APPDATA` to empty test folders (`LEAN_OS=windows|mac|linux` forces a system), then run
   `install.py <test-root> --yes --tmp-in-root --no-cli` twice (the second run must change nothing)
 - `python <test-root>/.lean/doctor.py` passes every check
-- for changes to hooks, settings or caveman: `doctor.py --live` on a real install
+- for changes to hooks, settings, caveman or ponytail: `doctor.py --live` on a real install
 - say in the pull request which OS you tested on and paste the doctor output
 
 ## Code
@@ -74,7 +76,7 @@ At minimum:
 - Every Windows / macOS / Linux difference goes in `workspace/lean_os.py`, not in the other scripts
 - Never write outside the workspace root or `~/.claude`, and back up user files before changing them
 - New measurements in the README must be reproducible: say what was measured and how
-- caveman is fetched at install time, never committed to this repository
+- caveman and ponytail are fetched at install time, never committed to this repository
 - A change users will notice bumps `VERSION` (semver) and adds a line to `CHANGELOG.md`
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`...)
 

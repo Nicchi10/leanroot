@@ -4,10 +4,12 @@ End-to-end tests: install.py, the hook, doctor.py and --uninstall on a throwaway
     python -m unittest discover -s tests -v
 
 Never touches your real ~/.claude: LEAN_HOME / LEAN_APPDATA / XDG_CONFIG_HOME point to a temp folder, caveman is not
-fetched (--no-caveman, no network) and the claude CLI is never called (--no-cli).
+fetched (--no-caveman, no network), ponytail is fetched from a fake local git repo (LEAN_PONYTAIL_UPSTREAM) and the claude
+CLI is never called (--no-cli).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -22,7 +24,40 @@ REPO = Path(__file__).resolve().parents[1]
 OLD = time.time() - 30 * 86400
 
 
+PT_HOOKS = ["claude-codex-hooks.json", "ponytail-activate.js", "ponytail-config.js", "ponytail-instructions.js", "ponytail-map.js",
+            "ponytail-mode-tracker.js", "ponytail-runtime.js", "ponytail-subagent.js", "ponytail-statusline.ps1", "ponytail-statusline.sh"]
+
+
+def fake_ponytail(path: Path) -> Path:
+    """
+    A local git repo shaped like upstream ponytail v5.3.3 (what fetch_ponytail.py keeps, plus what it must drop)
+    """
+    files = {".claude-plugin/plugin.json": json.dumps({"name": "ponytail", "version": "5.3.3", "types": "./hooks/band/types.d.ts",
+                                                       "hooks": ["./hooks/claude-codex-hooks.json", "./hooks/claude-band.json"],
+                                                       "userConfig": {"ledger": {"type": "boolean"}}}),
+             ".claude-plugin/marketplace.json": json.dumps({"name": "ponytail", "plugins": [{"name": "ponytail", "source": "./"}]}),
+             "LICENSE": "MIT\n", "hooks/claude-band.json": "{}", "hooks/band/board.ts": "", "assets/logo.png": "x" * 1000,
+             **{f"hooks/{h}": "{}" if h.endswith(".json") else "" for h in PT_HOOKS},
+             **{f"skills/{s}/SKILL.md": f"---\nname: {s}\n---\n" for s in ("ponytail", "ponytail-review", "ponytail-help", "ponytail-audit")}}
+    for rel, text in files.items():
+        (path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (path / rel).write_text(text, encoding="utf-8")
+    git = ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fake"], ["tag", "v5.3.3"]):
+        subprocess.run(git + args, check=True, capture_output=True)
+    return path
+
+
 class Workspace(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.pt_tmp = Path(tempfile.mkdtemp(prefix="lean_pt_")).resolve()
+        cls.pt_upstream = fake_ponytail(cls.pt_tmp / "ponytail")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.pt_tmp, ignore_errors=True)
+
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="lean_test_")).resolve()
         self.home = self.tmp / "home"
@@ -33,7 +68,7 @@ class Workspace(unittest.TestCase):
         (self.root / "proj" / "README.md").write_text("proj\n", encoding="utf-8")
         self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_TMPDIR", "LEAN_OS")}
         self.env.update(LEAN_HOME=str(self.home), LEAN_APPDATA=str(self.tmp / "appdata"), XDG_CONFIG_HOME=str(self.tmp / "xdg"),
-                        PYTHONIOENCODING="utf-8")
+                        PYTHONIOENCODING="utf-8", LEAN_PONYTAIL_UPSTREAM=str(self.pt_upstream))
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -333,6 +368,68 @@ class Workspace(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(ip.read_text(encoding="utf-8"))["plugins"], {"a@m": [keep]})
 
+    # ponytail
+
+    def test_ponytail_only_inside_root(self):
+        self.install()
+        pt = self.root / ".lean" / "plugins" / "ponytail"
+        self.assertEqual(json.loads((pt / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["hooks"],
+                         ["./hooks/claude-codex-hooks.json"], "band hooks dropped")
+        self.assertEqual(sorted(p.name for p in (pt / "skills").iterdir()), ["ponytail", "ponytail-help", "ponytail-review"])
+        self.assertFalse((pt / "assets").exists() or (pt / "hooks" / "band").exists())
+        self.assertIs(self.settings()["enabledPlugins"]["ponytail@ponytail-lean"], False, "off outside the root")
+        for folder in (self.root, self.root / "proj"):
+            s = self.local_settings(folder)
+            self.assertIs(s["enabledPlugins"]["ponytail@ponytail-lean"], True)
+            self.assertEqual(s["env"], {"PONYTAIL_DEFAULT_MODE": "full", "PONYTAIL_MAP": "0"})
+        r = self.run_py(self.root / ".lean" / "doctor.py")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("trimmed ponytail present", r.stdout)
+
+    def test_ponytail_map_and_mode_from_config(self):
+        self.install()
+        cfg_path = self.root / ".lean" / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg.update(ponytail_map=True, ponytail_mode="ultra")
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.run_py(self.root / ".lean" / "bootstrap.py")
+        self.assertEqual(self.local_settings(self.root / "proj")["env"], {"PONYTAIL_DEFAULT_MODE": "ultra", "PONYTAIL_MAP": "1"})
+
+    def test_no_ponytail_removes_it_from_folders(self):
+        self.install()
+        self.install("--no-ponytail")
+        s = self.local_settings(self.root / "proj")
+        self.assertNotIn("ponytail@ponytail-lean", s.get("enabledPlugins", {}))
+        self.assertNotIn("env", s)
+
+    def test_forget_drops_ponytail_mode(self):
+        self.install()
+        gone = self.root / "gone"
+        modes = self.home / ".claude" / "ponytail-modes"
+        modes.mkdir(parents=True)
+        mine = modes / hashlib.sha256(os.path.normpath(str(gone)).encode("utf-8")).hexdigest()
+        other = modes / ("0" * 64)
+        mine.write_text("full", encoding="utf-8")
+        other.write_text("lite", encoding="utf-8")
+        r = self.run_py(self.root / ".lean" / "forget.py", gone, "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(mine.exists())
+        self.assertTrue(other.exists())
+
+    def test_other_ponytail_off_only_in_root(self):
+        user = {"enabledPlugins": {"ponytail@ponytail": True}}
+        (self.home / ".claude" / "settings.json").write_text(json.dumps(user), encoding="utf-8")
+        r = self.run_py(REPO / "install.py", self.root, "--no-caveman", "--no-cli")
+        self.assertNotEqual(r.returncode, 0, "undecided clash: nothing changes")
+        self.assertIn("other_ponytail", r.stdout + r.stderr)
+        self.install()
+        self.assertIs(self.settings()["enabledPlugins"]["ponytail@ponytail"], True, "outside it keeps working")
+        self.assertIs(self.local_settings(self.root / "proj")["enabledPlugins"]["ponytail@ponytail"], False)
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.settings(), user)
+        self.assertFalse((self.root / "proj" / ".claude").exists())
+
     # uninstall
 
     def test_uninstall_restores_user_files(self):
@@ -364,6 +461,26 @@ class Workspace(unittest.TestCase):
         r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--no-cli")
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(before, self.snapshot())
+
+
+
+class DoctorEvents(unittest.TestCase):
+    def test_read_outcomes_come_from_tool_results(self):
+        sys.path.insert(0, str(REPO / "workspace"))
+        import doctor
+        stream = "\n".join(json.dumps(e) for e in (
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1", "name": "Read", "input": {"file_path": "/out/a.txt"}},
+                                                          {"type": "tool_use", "id": "2", "name": "Read", "input": {"file_path": "/plug/SKILL.md"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "1", "is_error": True, "content": "blocked"},
+                                                     {"type": "tool_result", "tool_use_id": "2", "content": "ok"}]}},
+            {"type": "result", "result": "C: YES\nD: YES"}))
+        saved, doctor.run_session = doctor.run_session, lambda *a, **k: stream + "\nnot json"
+        try:
+            reply, reads = doctor.run_events(Path("."), "x")
+        finally:
+            doctor.run_session = saved
+        self.assertEqual(reads, {"/out/a.txt": "blocked", "/plug/SKILL.md": "read"})
+        self.assertIn("D: YES", reply)
 
 
 if __name__ == "__main__":

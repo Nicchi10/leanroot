@@ -1,7 +1,7 @@
 """
 Install the lean workspace into a folder (Windows, macOS or Linux, Python 3.9+, git, Node, Claude Code)
 
-    python install.py <workspace-root> [--language English (saved: re-runs keep it)] [--no-caveman] [--tmp-in-root] [--dry-run] [--yes] [--choose KEY=VALUE ...]
+    python install.py <workspace-root> [--language English (saved: re-runs keep it)] [--no-caveman] [--no-ponytail] [--tmp-in-root] [--dry-run] [--yes] [--choose KEY=VALUE ...]
 
     python install.py <workspace-root> --uninstall [--yes] [--dry-run] [--no-cli]
 
@@ -13,7 +13,8 @@ Install the lean workspace into a folder (Windows, macOS or Linux, Python 3.9+, 
 
 First a preflight looks for what an existing setup would clash with, and nothing is changed until every clash has a decision:
 
-    other_caveman    another caveman plugin is enabled          disable | abort
+    other_caveman    another caveman plugin is enabled          root | disable | abort
+    other_ponytail   another ponytail plugin is enabled         root | disable | abort
     caveman_scope    caveman is already on outside the root     everywhere | root
     memory           auto-memories exist for projects here      migrate | keep | drop
     claude_md        the root already has its own CLAUDE.md     append | keep
@@ -28,10 +29,12 @@ in the root to be found. A flat layout from an older install (tools, .lean.json,
 Then, in order (it is safe to re-run):
   1. copies lean_os.py, bootstrap.py, forget.py, doctor.py and VERSION into <root>/.lean; writes or extends CLAUDE.md as decided
   2. migrates auto-memories into each project's CLAUDE.local.md, if decided
-  3. fetches a trimmed caveman into <root>/.lean/plugins/caveman (fetch_caveman.py)
-  4. ~/.claude/settings.json (backed up first): SessionStart hook running bootstrap.py, the local marketplace + plugin,
-     the caveman status line (only if you have no status line already), other caveman plugins disabled if decided
-  5. registers and installs the plugin with the `claude` CLI
+  3. fetches a trimmed caveman into <root>/.lean/plugins/caveman (fetch_caveman.py) and a trimmed ponytail into
+     <root>/.lean/plugins/ponytail (fetch_ponytail.py)
+  4. ~/.claude/settings.json (backed up first): SessionStart hook running bootstrap.py, the local marketplaces + plugins
+     (registered, off outside the root), the caveman status line (only if you have no status line already), other caveman /
+     ponytail plugins disabled if decided
+  5. registers and installs the plugins with the `claude` CLI
   6. runs bootstrap.py once
 
 Then: python <root>/.lean/doctor.py   (python3 on macOS / Linux)
@@ -55,6 +58,9 @@ from lean_os import CLAUDE, HOME, PY, caveman_config, hide, norm, outside_rule, 
 TOOLS = ["lean_os.py", "bootstrap.py", "forget.py", "doctor.py"]   # lean_os first: the others import it
 PLUGIN = "caveman@caveman-lean"
 MARKETPLACE = "caveman-lean"
+PT_PLUGIN = "ponytail@ponytail-lean"
+PT_MARKETPLACE = "ponytail-lean"
+PT_ENV = ("PONYTAIL_DEFAULT_MODE", "PONYTAIL_MAP")   # set by bootstrap.py in each folder of the root
 MARK_START = "<!-- lean-workspace:start -->"
 MARK_END = "<!-- lean-workspace:end -->"
 EXCLUDE_START, EXCLUDE_END = "# leanroot:start", "# leanroot:end"   # .git/info/exclude block, as in workspace/bootstrap.py
@@ -173,7 +179,7 @@ def project_cwd(d: Path):
 
 ############################################################ PREFLIGHT ############################################################
 
-def find_conflicts(root: Path, with_caveman: bool, tmp_in_root: bool) -> tuple[list[dict], list[str], dict]:
+def find_conflicts(root: Path, with_caveman: bool, tmp_in_root: bool, with_ponytail: bool = True) -> tuple[list[dict], list[str], dict]:
     """
     Returns (conflicts needing a decision, notes needing none, facts used later)
     """
@@ -227,6 +233,22 @@ def find_conflicts(root: Path, with_caveman: bool, tmp_in_root: bool) -> tuple[l
             notes.append(f"{plugin_dir} is not ours: it will be moved to {plugin_dir.name}.bak-<time>")
         if "statusLine" in settings and "caveman-statusline" not in json.dumps(settings["statusLine"]):
             notes.append("you already have a status line: kept, so no [CAVEMAN] badge")
+
+    if with_ponytail:
+        others = [k for k, v in settings.get("enabledPlugins", {}).items() if k.startswith("ponytail@") and k != PT_PLUGIN and v is True
+                  and k not in saved.get("disabled_in_root", [])]
+        facts["other_ponytail"] = others
+        if others:
+            conflicts.append({
+                "key": "other_ponytail", "recommended": "root",
+                "title": f"another ponytail plugin is enabled: {', '.join(others)}",
+                "why": "inside the root only the workspace's ponytail should run: two plugins would inject the rules twice",
+                "options": {"root": "turn it off only inside the root (each folder's settings.local.json), outside it stays as it is",
+                            "disable": "disable it everywhere in ~/.claude/settings.json (it stays installed; re-enable any time)",
+                            "abort": "stop here and change nothing"}})
+        pt_dir = lean(root) / "plugins" / "ponytail"
+        if pt_dir.exists() and not is_ours(pt_dir, PT_MARKETPLACE):
+            notes.append(f"{pt_dir} is not ours: it will be moved to {pt_dir.name}.bak-<time>")
 
     memories = []
     done = set(saved.get("migrated_memory", []))
@@ -321,8 +343,9 @@ def decide(conflicts: list[dict], choices: dict, yes: bool, dry: bool) -> dict:
     return decisions
 
 
-def preflight(root: Path, with_caveman: bool, tmp_in_root: bool, choices: dict, yes: bool, dry: bool) -> tuple[dict, dict]:
-    conflicts, notes, facts = find_conflicts(root, with_caveman, tmp_in_root)
+def preflight(root: Path, with_caveman: bool, tmp_in_root: bool, choices: dict, yes: bool, dry: bool,
+              with_ponytail: bool = True) -> tuple[dict, dict]:
+    conflicts, notes, facts = find_conflicts(root, with_caveman, tmp_in_root, with_ponytail)
     print("\nPreflight:")
     if not conflicts and not notes:
         print("  nothing clashes with the existing setup")
@@ -333,7 +356,7 @@ def preflight(root: Path, with_caveman: bool, tmp_in_root: bool, choices: dict, 
     decisions = decide(conflicts, choices, yes, dry)
     for k, v in decisions.items():
         print(f"  decision {k} = {v}")
-    if decisions.get("other_caveman") == "abort":
+    if "abort" in (decisions.get("other_caveman"), decisions.get("other_ponytail")):
         raise SystemExit("aborted: nothing changed")
     print()
     return decisions, facts
@@ -426,20 +449,51 @@ def backup(path: Path, dry: bool) -> None:
         say(f"backup {bak}")
 
 
-def is_our_caveman(path: Path) -> bool:
+def is_ours(path: Path, marketplace: str) -> bool:
+    """
+    A trimmed copy made by fetch_caveman.py / fetch_ponytail.py (its MODIFICATIONS.md names our marketplace)
+    """
     mods = path / "MODIFICATIONS.md"
-    return mods.exists() and MARKETPLACE in mods.read_text(encoding="utf-8", errors="replace")
+    return mods.exists() and marketplace in mods.read_text(encoding="utf-8", errors="replace")
+
+
+def is_our_caveman(path: Path) -> bool:
+    return is_ours(path, MARKETPLACE)
+
+
+def shared_copy(root: Path, marketplace: str):
+    """
+    Another workspace's copy of a plugin, if the machine already uses one: one plugin per machine, or every session would
+    run its hooks twice. Returns its folder, or None
+    """
+    registered = read_json(CLAUDE / "settings.json").get("extraKnownMarketplaces", {}).get(marketplace, {}).get("source", {}).get("path")
+    if registered and not under(registered, root) and is_ours(Path(registered), marketplace):
+        return Path(registered)
+    return None
 
 
 def shared_caveman(root: Path):
+    return shared_copy(root, MARKETPLACE)
+
+
+def ponytail_files(root: Path, dry: bool) -> Path:
     """
-    Another workspace's caveman copy, if the machine already uses one: one plugin per machine, or every session would
-    run two cavemans. Returns its folder, or None
+    The trimmed ponytail: this root's own copy, or another workspace's. Its mode is set per folder by bootstrap.py
+    (PONYTAIL_DEFAULT_MODE in each settings.local.json), so the user's ponytail config is never touched
     """
-    registered = read_json(CLAUDE / "settings.json").get("extraKnownMarketplaces", {}).get(MARKETPLACE, {}).get("source", {}).get("path")
-    if registered and not under(registered, root) and is_our_caveman(Path(registered)):
-        return Path(registered)
-    return None
+    shared = shared_copy(root, PT_MARKETPLACE)
+    if shared:
+        say(f"ponytail shared with another workspace: {shared} (one copy per machine)")
+        return shared
+    dest = lean(root) / "plugins" / "ponytail"
+    if dest.exists() and not is_ours(dest, PT_MARKETPLACE):
+        backup(dest, dry)
+    say(f"fetch trimmed ponytail -> {dest}")
+    if not dry:
+        sys.path.insert(0, str(HERE))
+        import fetch_ponytail
+        fetch_ponytail.fetch(dest)
+    return dest
 
 
 def caveman_files(root: Path, decisions: dict, facts: dict, dry: bool) -> Path:
@@ -474,7 +528,8 @@ def caveman_files(root: Path, decisions: dict, facts: dict, dry: bool) -> Path:
     return dest
 
 
-def user_settings(root: Path, plugin_dir: Path | None, decisions: dict, facts: dict, tmp_in_root: bool, dry: bool) -> None:
+def user_settings(root: Path, plugin_dir: Path | None, decisions: dict, facts: dict, tmp_in_root: bool, dry: bool,
+                  ponytail_dir: Path | None = None) -> None:
     path = CLAUDE / "settings.json"
     if path.exists() and not dry:
         bak = CLAUDE / "backups" / f"settings.json.pre-lean.{int(time.time())}"
@@ -524,35 +579,53 @@ def user_settings(root: Path, plugin_dir: Path | None, decisions: dict, facts: d
                 stable.chmod(0o755)
             d["statusLine"] = {"type": "command", "command": statusline_command(stable)}
             say("caveman status line set")
+    if ponytail_dir:
+        if decisions.get("other_ponytail") == "disable":
+            for k in facts.get("other_ponytail", []):
+                d.setdefault("enabledPlugins", {})[k] = False
+                say(f"{k} disabled (still installed: `claude plugin enable {k}` restores it)")
+        facts["old_pt_marketplace_path"] = d.get("extraKnownMarketplaces", {}).get(PT_MARKETPLACE, {}).get("source", {}).get("path")
+        d.setdefault("extraKnownMarketplaces", {})[PT_MARKETPLACE] = {"source": {"source": "directory", "path": str(ponytail_dir)}}
+        d.setdefault("enabledPlugins", {})[PT_PLUGIN] = False
+        say(f"plugin {PT_PLUGIN} registered, off outside the root (bootstrap turns it on in each folder of the root)")
     write_json(path, d, dry)
 
 
-def claude_cli(plugin_dir: Path, facts: dict, dry: bool) -> None:
+def claude_cli(plugin_dir: Path, facts: dict, dry: bool, plugin: str = PLUGIN, marketplace: str = MARKETPLACE,
+               old: str | None = None) -> None:
     if dry:
-        say("would run: claude plugin marketplace add / plugin install")
+        say(f"would run: claude plugin marketplace add / plugin install {plugin}")
         return
     if not shutil.which("claude"):
         say("claude CLI not found: install the plugin later with "
-            f'`claude plugin marketplace add "{plugin_dir}"` and `claude plugin install {PLUGIN}`')
+            f'`claude plugin marketplace add "{plugin_dir}"` and `claude plugin install {plugin}`')
         return
-    steps = [["plugin", "marketplace", "add", str(plugin_dir)], ["plugin", "install", PLUGIN, "--scope", "user"]]
-    old = facts.get("old_marketplace_path")
+    steps = [["plugin", "marketplace", "add", str(plugin_dir)], ["plugin", "install", plugin, "--scope", "user"]]
+    old = old if plugin != PLUGIN else facts.get("old_marketplace_path")
     if old and norm(old) != norm(str(plugin_dir)):   # moved (flat layout): register the new folder
-        steps.insert(0, ["plugin", "marketplace", "remove", MARKETPLACE])
+        steps.insert(0, ["plugin", "marketplace", "remove", marketplace])
     for args in steps:
         r = subprocess.run(["claude", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", shell=os.name == "nt")
         say(f"claude {' '.join(args[:3])}: {'ok' if r.returncode == 0 else 'FAILED ' + (r.stderr or r.stdout).strip()[:200]}")
 
 
-def save_config(root: Path, decisions: dict, facts: dict, with_caveman: bool, tmp_in_root: bool, language: str, dry: bool) -> None:
+def save_config(root: Path, decisions: dict, facts: dict, with_caveman: bool, tmp_in_root: bool, language: str, dry: bool,
+                with_ponytail: bool = True) -> None:
     path = config_path(root)
     cfg = saved_config(root)
     cfg["source"] = str(HERE)   # doctor.py compares the installed tools with this repo
     cfg["language"] = language   # re-runs without --language keep it
     if facts.get("caveman_config_before"):
         cfg["caveman_config_before"] = facts["caveman_config_before"]
-    if decisions.get("other_caveman") == "root":
-        cfg["disabled_in_root"] = sorted(set(cfg.get("disabled_in_root", [])) | set(facts.get("other_caveman", [])))
+    for key in ("other_caveman", "other_ponytail"):
+        if decisions.get(key) == "root":
+            cfg["disabled_in_root"] = sorted(set(cfg.get("disabled_in_root", [])) | set(facts.get(key, [])))
+    cfg["ponytail"] = with_ponytail   # bootstrap.py enables it in each folder only when true
+    pt_shared = facts.get("ponytail_dir")
+    if pt_shared and not under(pt_shared, root):
+        cfg["ponytail_dir"] = pt_shared
+    else:
+        cfg.pop("ponytail_dir", None)
     if tmp_in_root:
         cfg["tmp_in_root"] = decisions.get("tmpdir") != "keep"
     if with_caveman:
@@ -670,6 +743,10 @@ def clean_folder_settings(folder: Path, root: Path, dry: bool) -> bool:
         del data["plansDirectory"]
     data.get("extraKnownMarketplaces", {}).pop(MARKETPLACE, None)
     data.get("enabledPlugins", {}).pop(PLUGIN, None)
+    data.get("extraKnownMarketplaces", {}).pop(PT_MARKETPLACE, None)
+    data.get("enabledPlugins", {}).pop(PT_PLUGIN, None)
+    for key in PT_ENV:
+        data.get("env", {}).pop(key, None)
     for plugin in saved_config(root).get("disabled_in_root", []):
         if data.get("enabledPlugins", {}).get(plugin) is False:
             del data["enabledPlugins"][plugin]
@@ -783,6 +860,8 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
     others = other_roots(settings, root)
     market = settings.get("extraKnownMarketplaces", {}).get(MARKETPLACE, {}).get("source", {}).get("path")
     plugin_ours = under(market, root)
+    pt_market = settings.get("extraKnownMarketplaces", {}).get(PT_MARKETPLACE, {}).get("source", {}).get("path")
+    pt_ours = under(pt_market, root)
     tmp = settings.get("env", {}).get("CLAUDE_CODE_TMPDIR")
     tmp_ours = under(tmp, root)
     has_hook = any(our_hook(h.get("command"), root) for e in settings.get("hooks", {}).get("SessionStart", []) for h in e.get("hooks", []))
@@ -798,6 +877,8 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
         plan.append("~/.claude/settings.json: remove CLAUDE_CODE_TMPDIR (temp files go back to the system temp folder)")
     if plugin_ours:
         plan.append(f"remove plugin {PLUGIN}, its marketplace and the caveman status line")
+    if pt_ours:
+        plan.append(f"remove plugin {PT_PLUGIN} and its marketplace")
     if folders:
         plan.append("settings.local.json: remove the guard settings in " + ", ".join(f.relative_to(root).as_posix() or "." for f in folders))
     if teams:
@@ -827,14 +908,28 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
         bak.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, bak)
         say(f"backup {bak}")
-    if plugin_ours and cli and shutil.which("claude"):
-        for args in (["plugin", "uninstall", PLUGIN], ["plugin", "marketplace", "remove", MARKETPLACE]):
-            r = subprocess.run(["claude", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", shell=os.name == "nt")
-            say(f"claude {' '.join(args[:3])}: {'ok' if r.returncode == 0 else 'FAILED ' + (r.stderr or r.stdout).strip()[:200]}")
-    cache = CLAUDE / "plugins" / "cache" / MARKETPLACE
-    if plugin_ours and cache.is_dir():   # `claude plugin uninstall` leaves its cached copy behind
-        shutil.rmtree(cache, ignore_errors=True)
-        say(f"plugin cache removed: {cache}")
+    for ours, plugin, mk in ((plugin_ours, PLUGIN, MARKETPLACE), (pt_ours, PT_PLUGIN, PT_MARKETPLACE)):
+        if ours and cli and shutil.which("claude"):
+            for args in (["plugin", "uninstall", plugin], ["plugin", "marketplace", "remove", mk]):
+                r = subprocess.run(["claude", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", shell=os.name == "nt")
+                say(f"claude {' '.join(args[:3])}: {'ok' if r.returncode == 0 else 'FAILED ' + (r.stderr or r.stdout).strip()[:200]}")
+        cache = CLAUDE / "plugins" / "cache" / mk
+        if ours and cache.is_dir():   # `claude plugin uninstall` leaves its cached copy behind
+            shutil.rmtree(cache, ignore_errors=True)
+            say(f"plugin cache removed: {cache}")
+    if pt_ours and not others:   # ponytail's state in ~/.claude: mode flags, per-project modes, the status line copy
+        for p in (CLAUDE / ".ponytail-active", CLAUDE / ".ponytail-statusline-nudged", CLAUDE / "ponytail-modes",
+                  CLAUDE / "ponytail-statusline.ps1", CLAUDE / "ponytail-statusline.sh"):
+            try:
+                if p.is_dir():
+                    shutil.rmtree(p)
+                elif p.is_file():
+                    p.unlink()
+                else:
+                    continue
+                say(f"ponytail state removed: {p}")
+            except OSError:
+                pass
     if plugin_ours and not others:   # caveman's own state in ~/.claude: gone when empty (forget.py empties it)
         for p in (CLAUDE / ".caveman-sessions", CLAUDE / ".caveman-history.jsonl", CLAUDE / ".caveman-mode-log.jsonl"):
             try:
@@ -869,6 +964,10 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
             del d["statusLine"]
             stable.unlink(missing_ok=True)
             say("caveman status line removed")
+    if pt_ours:
+        d.get("extraKnownMarketplaces", {}).pop(PT_MARKETPLACE, None)
+        d.get("enabledPlugins", {}).pop(PT_PLUGIN, None)
+        say(f"plugin {PT_PLUGIN} removed")
     prune(d)
     write_json(path, d, dry)
 
@@ -892,9 +991,9 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
             shutil.rmtree(lean(root), ignore_errors=True)
             say(f"{LEAN}/ removed" if not lean(root).exists() else f"{LEAN}/ partly removed (files in use): delete it when no session runs")
 
-    disabled = [k for k, v in d.get("enabledPlugins", {}).items() if k.startswith("caveman@") and v is False]
+    disabled = [k for k, v in d.get("enabledPlugins", {}).items() if k.startswith(("caveman@", "ponytail@")) and v is False]
     if disabled:
-        print(f"\nOther caveman plugins are disabled ({', '.join(disabled)}): `claude plugin enable <name>` turns one back on")
+        print(f"\nOther caveman / ponytail plugins are disabled ({', '.join(disabled)}): `claude plugin enable <name>` turns one back on")
     if read_json(caveman_config()).get("defaultMode") == "off":   # set before this version, or changed since: not ours to undo
         print(f"caveman's user config ({caveman_config()}) has defaultMode 'off': change it if you use caveman elsewhere")
     print("\nDone. Open a new session: the change applies from there.")
@@ -931,13 +1030,14 @@ def main() -> int:
     if "--uninstall" in flags:
         return uninstall(root, "--yes" in flags, dry, cli="--no-cli" not in flags)
     with_caveman = "--no-caveman" not in flags
+    with_ponytail = "--no-ponytail" not in flags
     check_root(root)
     # once chosen, --tmp-in-root sticks: re-runs without the flag keep it
     tmp_in_root = "--tmp-in-root" in flags or saved_config(root).get("tmp_in_root") is True
     language = language or saved_config(root).get("language") or "English"
     print(f"Workspace root: {root}{'  (dry run: nothing is changed)' if dry else ''}")
 
-    decisions, facts = preflight(root, with_caveman, tmp_in_root, choices, "--yes" in flags, dry)
+    decisions, facts = preflight(root, with_caveman, tmp_in_root, choices, "--yes" in flags, dry, with_ponytail)
     facts["caveman_scope"] = decisions.get("caveman_scope") or saved_config(root).get("caveman_scope", "root")
 
     copy_tools(root, language, decisions, dry)
@@ -945,7 +1045,9 @@ def main() -> int:
         migrate_memories(root, facts["memories"], dry)
     plugin_dir = caveman_files(root, decisions, facts, dry) if with_caveman else None
     facts["plugin_dir"] = str(plugin_dir) if plugin_dir else None
-    user_settings(root, plugin_dir, decisions, facts, tmp_in_root, dry)
+    ponytail_dir = ponytail_files(root, dry) if with_ponytail else None
+    facts["ponytail_dir"] = str(ponytail_dir) if ponytail_dir else None
+    user_settings(root, plugin_dir, decisions, facts, tmp_in_root, dry, ponytail_dir)
     shared = plugin_dir is not None and not under(str(plugin_dir), root)
     if plugin_dir and "--no-cli" not in flags and not shared:   # a shared copy is already installed
         claude_cli(plugin_dir, facts, dry)
@@ -954,10 +1056,17 @@ def main() -> int:
             if s.get("enabledPlugins", {}).get(PLUGIN) is not False:
                 s.setdefault("enabledPlugins", {})[PLUGIN] = False
                 write_json(CLAUDE / "settings.json", s, dry)
-    save_config(root, decisions, facts, with_caveman, tmp_in_root, language, dry)
+    if ponytail_dir and "--no-cli" not in flags and under(str(ponytail_dir), root):
+        claude_cli(ponytail_dir, facts, dry, PT_PLUGIN, PT_MARKETPLACE, facts.get("old_pt_marketplace_path"))
+        s = read_json(CLAUDE / "settings.json")   # `claude plugin install` enables it for the user: back to root only
+        if s.get("enabledPlugins", {}).get(PT_PLUGIN) is not False:
+            s.setdefault("enabledPlugins", {})[PT_PLUGIN] = False
+            write_json(CLAUDE / "settings.json", s, dry)
+    save_config(root, decisions, facts, with_caveman, tmp_in_root, language, dry, with_ponytail)
     if dry:
         folders = [f.relative_to(root).as_posix() or "." for f in project_folders(root) if any(c.name != ".claude" for c in f.iterdir())]
-        off = ", ".join(facts.get("other_caveman", [])) if decisions.get("other_caveman") == "root" else ""
+        off = ", ".join(facts.get("other_caveman", []) * (decisions.get("other_caveman") == "root") +
+                        facts.get("other_ponytail", []) * (decisions.get("other_ponytail") == "root"))
         say("bootstrap.py would merge the guard settings into .claude/settings.local.json of: " + ", ".join(folders) +
             " (git repos among them: .plans/, settings.local.json, CLAUDE.local.md git-excluded)" + (f"; {off} turned off there" if off else ""))
     else:

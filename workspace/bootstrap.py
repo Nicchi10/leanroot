@@ -9,6 +9,8 @@ and every git repo one level deeper get their own .claude/settings.local.json (g
   - Claude's auto-memory is off: notes live in each project's CLAUDE.md (unless .lean/config.json says "auto_memory": true)
   - plan-mode files go to <project>/.plans (git-excluded) instead of ~/.claude/plans
   - the plugins in PLUGINS are enabled, those in .lean/config.json "disabled_in_root" disabled (they stay on outside the root)
+  - ponytail (when installed): its mode and codebase map set per folder (env PONYTAIL_DEFAULT_MODE, PONYTAIL_MAP), so
+    the user's own ponytail config never decides inside the root
   - .plans/, settings.local.json and CLAUDE.local.md are git-excluded in every repo; a settings.local.json or CLAUDE.local.md that
     git tracks is never edited (the folder is reported as not guarded)
   - a folder with an empty `.lean-team` file is a team repo: its CLAUDE.local.md gets the team rules block (removed with the file)
@@ -52,6 +54,9 @@ def load_config() -> dict:
       unguarded:   folders (relative to the root) that legitimately read outside it: no perimeter forced there
       plugin_dir:  the caveman copy in use; another workspace's when several share one (one plugin per machine)
       disabled_in_root: user-level plugins turned off inside the root (another caveman): only the workspace's tools run here
+      ponytail:     true when install.py set up ponytail (false: --no-ponytail, or an install older than 0.3.0)
+      ponytail_dir: the ponytail copy in use, another workspace's when shared
+      ponytail_mode: lite | full | ultra (default full);  ponytail_map: true adds ponytail's codebase map (~500 tokens) to each session
     """
     try:
         cfg = json.loads((LEAN / "config.json").read_text(encoding="utf-8"))
@@ -60,7 +65,11 @@ def load_config() -> dict:
     return {"auto_memory": cfg.get("auto_memory") is True,
             "unguarded": {norm(u).strip("/") for u in cfg.get("unguarded", []) if isinstance(u, str)},
             "plugin_dir": cfg.get("plugin_dir") or str(LEAN / "plugins" / "caveman"),
-            "disabled_in_root": [p for p in cfg.get("disabled_in_root", []) if isinstance(p, str)]}
+            "disabled_in_root": [p for p in cfg.get("disabled_in_root", []) if isinstance(p, str)],
+            "ponytail": cfg.get("ponytail") is True,
+            "ponytail_dir": cfg.get("ponytail_dir") or str(LEAN / "plugins" / "ponytail"),
+            "ponytail_env": {"PONYTAIL_DEFAULT_MODE": cfg.get("ponytail_mode") if cfg.get("ponytail_mode") in ("lite", "full", "ultra") else "full",
+                             "PONYTAIL_MAP": "1" if cfg.get("ponytail_map") is True else "0"}}
 
 
 CONFIG = load_config()
@@ -72,6 +81,16 @@ PLUGINS = ["caveman@caveman-lean"]
 # Entries from earlier setups, removed from every folder's settings
 STALE_MARKETPLACES: list[str] = []
 STALE_PLUGINS: list[str] = []
+STALE_ENV: list[str] = []
+if CONFIG["ponytail"]:
+    MARKETPLACES["ponytail-lean"] = {"source": {"source": "directory", "path": CONFIG["ponytail_dir"]}}
+    PLUGINS.append("ponytail@ponytail-lean")
+    ENV = CONFIG["ponytail_env"]
+else:   # not installed, or removed with --no-ponytail: take it out of the folders
+    STALE_MARKETPLACES.append("ponytail-lean")
+    STALE_PLUGINS.append("ponytail@ponytail-lean")
+    STALE_ENV += list(CONFIG["ponytail_env"])
+    ENV = {}
 
 
 def targets() -> list[Path]:
@@ -248,6 +267,17 @@ def apply(folder: Path, check: bool) -> tuple[bool, bool, list[str]]:
         if enabled.get(plugin) is not False:
             enabled[plugin] = False
             written = True
+    env = data.setdefault("env", {})
+    for key in STALE_ENV:
+        if env.pop(key, None) is not None:
+            written = True
+    for key, value in ENV.items():
+        if env.get(key) != value:
+            env[key] = value
+            written = True
+    for key in ("env", "extraKnownMarketplaces", "enabledPlugins"):
+        if data.get(key) == {}:
+            del data[key]
 
     if written and not check:
         path.parent.mkdir(exist_ok=True)

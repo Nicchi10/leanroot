@@ -20,6 +20,7 @@
   <img src="https://img.shields.io/badge/CLAUDE.md-%E2%88%9262%25-22d3ee?labelColor=2e1065" alt="Root CLAUDE.md 62% smaller" />
   <img src="https://img.shields.io/badge/plugin_skills-24_%E2%86%92_7-22d3ee?labelColor=2e1065" alt="Plugin skills and agents from 24 to 7" />
   <img src="https://img.shields.io/badge/caveman_on_disk-26_MB_%E2%86%92_0.6_MB-22d3ee?labelColor=2e1065" alt="caveman plugin from 26 MB to 0.6 MB" />
+  <img src="https://img.shields.io/badge/ponytail_on_disk-13_MB_%E2%86%92_0.1_MB-22d3ee?labelColor=2e1065" alt="ponytail plugin from 13 MB to 0.1 MB" />
   <img src="https://img.shields.io/badge/auto--memory-off-22d3ee?labelColor=2e1065" alt="Auto-memory off" />
 </p>
 
@@ -35,6 +36,7 @@ The goal of this repository is to reduce that cost and keep it contained, every 
 | **One small `CLAUDE.md`** | General rules only, in terse "caveman" style, about 1 KB. Project-specific notes go in that project's own file and load only there |
 | **No auto-memory** | The memory system prompt costs tokens in every session, notes live in files you control instead |
 | **A trimmed caveman, only inside** | [caveman](https://github.com/juliusbrussee/caveman) makes answers shorter. It’s a fantastic repo, but it comes with things that many people don’t use, plugin skills cannot be hidden one by one, so `fetch_caveman.py` keeps only the mode and a few commands. It is on in the workspace and off outside, where a caveman you already use keeps working |
+| **A trimmed ponytail, only inside** | [ponytail](https://github.com/DietrichGebert/ponytail) makes the agent write the least code that solves the task (YAGNI, standard library first). `fetch_ponytail.py` keeps the mode hooks and three skills (`ponytail`, `ponytail-review`, `ponytail-help`), and drops the rules for other agents, the images and the "band" cost ledger, which writes outside the workspace after every turn. Its mode is set per folder of the workspace (`full` by default), so a ponytail config you use elsewhere does not change it inside |
 
 ## Measured on test workspace
 
@@ -43,13 +45,15 @@ The goal of this repository is to reduce that cost and keep it contained, every 
 | Root `CLAUDE.md` | 2,751 bytes (rules + project map) | 1,044 bytes (rules only) |
 | Skills listed by the caveman plugin | 21 skills + 3 agents | 7 skills, 0 agents |
 | caveman plugin on disk | 26 MB | 0.6 MB |
+| Skills listed by the ponytail plugin | 6 skills | 3 skills |
+| ponytail plugin on disk | 13 MB | 0.1 MB |
 | Auto-memory section in the system prompt | present | gone |
 
 Sizes are bytes, which do not depend on a tokenizer. To see what these changes cost in tokens on your own setup, run `/context` before and after∂
 
 ## Install
 
-Requirements: Windows, macOS or Linux, Python 3.9+, git, Node.js (for caveman's hooks), Claude Code.
+Requirements: Windows, macOS or Linux, Python 3.9+, git, Node.js (for caveman's and ponytail's hooks), Claude Code.
 
 ```
 git clone <this repo>
@@ -65,6 +69,7 @@ On macOS / Linux type `python3` (the hook is written with `python3` too).
 |---|---|
 | another caveman plugin is enabled | turn it off only inside the root (outside it stays as it is) / disable it everywhere (it stays installed) / abort |
 | caveman is already on outside the workspace | keep it everywhere / workspace only |
+| another ponytail plugin is enabled | turn it off only inside the root (outside it stays as it is) / disable it everywhere (it stays installed) / abort |
 | auto-memories exist for projects in the workspace | migrate them into each project's `CLAUDE.local.md` / keep auto-memory / drop |
 | the workspace already has its own `CLAUDE.md` | append the rules block (marked, refreshed on re-runs) / keep yours untouched |
 | projects already read outside the workspace | leave them unguarded / guard them anyway |
@@ -73,7 +78,7 @@ Answer at the prompt, pass `--choose KEY=VALUE`, or `--yes` for every recommende
 
 Other options:
 
-- `--no-caveman`: perimeter and setup only
+- `--no-caveman`, `--no-ponytail`: leave that plugin out (both: perimeter and setup only)
 - `--dry-run`: print, change nothing
 - `--tmp-in-root`: Claude Code's temp files, session scratchpad included, stay in `<workspace>/.lean/tmp` instead of the system temp folder. It sets `CLAUDE_CODE_TMPDIR`, a **user setting**: sessions outside the workspace use that folder too. Only one workspace per machine can host it
 
@@ -84,13 +89,13 @@ workspace/
   CLAUDE.md          workspace rules (loaded by every session in the workspace)
   .caveman.json      hidden - caveman looks for it walking up the folders
   .claude/           hidden - Claude Code's own settings for the root
-  .lean/             hidden - the workspace tools, config.json, plugins/caveman, tmp/
+  .lean/             hidden - the workspace tools, config.json, plugins/caveman, plugins/ponytail, tmp/
   your-project/
 ```
 
 ### Just trying it
 
-Install into a throwaway folder, **without `--tmp-in-root`**. The hook and the caveman plugin go into your user settings, but outside the workspace the hook does nothing. When you are done:
+Install into a throwaway folder, **without `--tmp-in-root`**. The hook and the plugins go into your user settings, but outside the workspace the hook does nothing. When you are done:
 
 ```
 python install.py <path/to/workspace> --uninstall
@@ -128,7 +133,7 @@ The largest fixed cost is often outside your files:
 
 - Linux runs the test suite in CI (fake home), but has not yet been used on a real distribution with a live Claude Code
 - Paths are compared case-insensitively on Windows and macOS, case-sensitively on Linux (a case-sensitive macOS volume may see false matches)
-- Several workspaces on one machine work (install each one). They share one caveman copy, and each hook acts only inside its own root. But with `--tmp-in-root`, every workspace's scratchpads land in the one hosting `CLAUDE_CODE_TMPDIR`, and Claude Code always allows scratchpad writes, so a second workspace writes inside the first. Use `--tmp-in-root` only with a single workspace
+- Several workspaces on one machine work (install each one). They share one caveman and one ponytail copy, and each hook acts only inside its own root. But with `--tmp-in-root`, every workspace's scratchpads land in the one hosting `CLAUDE_CODE_TMPDIR`, and Claude Code always allows scratchpad writes, so a second workspace writes inside the first. Use `--tmp-in-root` only with a single workspace
 - Shell commands are not hard-blocked by the perimeter: Claude Code asks before a command that names an outside path, and `CLAUDE.md` tells the agent not to try
 - Claude Code's settings change fast: `doctor.py --live` is the way to know it still works on your version
 - Don't put the workspace in the system temp folder (`/tmp`, `/var/folders`): Claude Code doesn't load project `CLAUDE.md` / `CLAUDE.local.md` there
@@ -144,4 +149,4 @@ MIT, see `LICENSE`. Free for personal and commercial use.
 
 ## Credits
 
-Caveman by Julius Brussee, Apache-2.0, fetched at install time, not redistributed. See `NOTICE`
+Caveman by Julius Brussee, Apache-2.0, and ponytail by Dietrich Gebert, MIT: both fetched at install time, not redistributed. See `NOTICE`
