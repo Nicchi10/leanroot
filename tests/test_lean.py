@@ -79,6 +79,15 @@ class Workspace(unittest.TestCase):
         self.assertTrue(any("bootstrap.py" in c and c.endswith("--hook") for c in hooks))
         self.assertEqual((self.root / ".lean" / "VERSION").read_text(encoding="utf-8"), (REPO / "VERSION").read_text(encoding="utf-8"))
 
+    def test_install_finds_repos_at_any_depth(self):
+        repo = self.root / "proj" / "f2" / "f3" / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "inner" / ".git").mkdir(parents=True)   # inside a found repo: not searched
+        self.install()
+        self.assertTrue(self.local_settings(repo)["permissions"]["blockReadsOutsideWorkingDirectories"])
+        self.assertFalse((repo / "inner" / ".claude").exists())
+        self.assertFalse((self.root / "proj" / "f2" / ".claude").exists(), "plain deep folders stay untouched")
+
     def test_install_rerun_changes_nothing(self):
         self.install("--tmp-in-root")
         before = self.snapshot()

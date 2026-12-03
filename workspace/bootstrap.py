@@ -76,7 +76,7 @@ STALE_PLUGINS: list[str] = []
 
 def targets() -> list[Path]:
     """
-    Root, non-empty direct subfolders, and git repos one level deeper
+    Root, non-empty direct subfolders, and git repos at any depth below them
     """
     out = [ROOT]
     for child in sorted(ROOT.iterdir()):
@@ -85,9 +85,12 @@ def targets() -> list[Path]:
         if not any(c.name != ".claude" for c in child.iterdir()):
             continue  # empty folder: nothing to guard
         out.append(child)
-        for grand in sorted(child.iterdir()):
-            if grand.is_dir() and grand.name not in SKIP and (grand / ".git").exists():
-                out.append(grand)
+        for dirpath, dirnames, _ in os.walk(child):   # git repos at any depth, not searched inside
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP and not d.startswith("."))
+            for d in list(dirnames):
+                if (Path(dirpath, d) / ".git").exists():
+                    out.append(Path(dirpath, d))
+                    dirnames.remove(d)
     return out
 
 

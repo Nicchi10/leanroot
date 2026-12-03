@@ -126,16 +126,19 @@ def check_root(root: Path) -> None:
 
 def project_folders(root: Path) -> list[Path]:
     """
-    Same folders bootstrap.py guards: root, non-empty direct subfolders, git repos one level deeper
+    Same folders bootstrap.py guards: root, non-empty direct subfolders, git repos at any depth below them
     """
     out = [root]
     for child in sorted(root.iterdir()):
         if not child.is_dir() or child.name in SKIP or child.name.startswith("."):
             continue
         out.append(child)
-        for grand in sorted(child.iterdir()):
-            if grand.is_dir() and grand.name not in SKIP and (grand / ".git").exists():
-                out.append(grand)
+        for dirpath, dirnames, _ in os.walk(child):   # git repos at any depth, not searched inside
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP and not d.startswith("."))
+            for d in list(dirnames):
+                if (Path(dirpath, d) / ".git").exists():
+                    out.append(Path(dirpath, d))
+                    dirnames.remove(d)
     return out
 
 
