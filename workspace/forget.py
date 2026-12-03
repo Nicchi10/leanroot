@@ -17,10 +17,11 @@ Removed, for that folder and everything under it:
   <temp>/claude*/*/<session>         their scratchpads (CLAUDE_CODE_TMPDIR or the system temp)
   ~/.claude/history.jsonl            prompt history (up-arrow) lines
   ~/.claude.json                     "projects" entries, githubRepoPaths
+  ~/.claude/plugins/installed_plugins.json   plugin installs recorded for that folder
   permission rules naming the folder in ~/.claude/settings.json and in every
   .claude/settings.local.json under the workspace root
 
-~/.claude.json is backed up to ~/.claude/backups first. Everything else is
+~/.claude.json and installed_plugins.json are backed up to ~/.claude/backups first. Everything else is
 deleted for good (no Recycle Bin / Trash). On macOS / Linux run it with python3.
 """
 from __future__ import annotations
@@ -112,7 +113,8 @@ def plan(target: str, raw: Path):
         if not d.is_dir():
             continue
         cwd = project_cwd(d)
-        hit = under(cwd, target) if cwd else d.name.lower() == encoded(raw)
+        empty = not any(f.is_file() for f in d.rglob("*"))
+        hit = under(cwd, target) if cwd else (d.name.lower() == encoded(raw) or (empty and d.name.lower().startswith(encoded(raw) + "-")))
         if hit:
             sessions |= {f.stem for f in d.glob("*.jsonl")}
             acts.append((f"chats/memory    {d.name}", lambda d=d: shutil.rmtree(d)))
@@ -175,6 +177,29 @@ def plan(target: str, raw: Path):
                 os.replace(tmp, cj)
             acts.append((f".claude.json    {len(keys)} projects, {n_repo} githubRepoPaths", go))
 
+    # plugin installs Claude Code records per project (scope local / project) when a folder's settings enable a plugin
+    ip = CLAUDE / "plugins" / "installed_plugins.json"
+    try:
+        installed = json.loads(ip.read_text(encoding="utf-8")).get("plugins", {})
+    except Exception:
+        installed = {}
+    n = sum(1 for v in installed.values() for e in v if isinstance(e, dict) and under(e.get("projectPath"), target))
+    if n:
+        def go(ip=ip):
+            d = json.loads(ip.read_text(encoding="utf-8"))   # re-read: Claude may have written meanwhile
+            plugins = d.get("plugins", {})
+            for name in list(plugins):
+                plugins[name] = [e for e in plugins[name] if not (isinstance(e, dict) and under(e.get("projectPath"), target))]
+                if not plugins[name]:
+                    plugins.pop(name)
+            bak = CLAUDE / "backups" / f"installed_plugins.json.pre-forget.{int(time.time())}"
+            bak.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ip, bak)
+            tmp = ip.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, ip)
+        acts.append((f"plugin installs {n} for this folder (installed_plugins.json)", go))
+
     files = [CLAUDE / "settings.json"]
     for p in ROOT.rglob("settings.local.json"):
         if p.parent.name == ".claude" and not ({"node_modules", ".git"} & set(p.parts)):
@@ -197,6 +222,28 @@ def plan(target: str, raw: Path):
                 f.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             acts.append((f"permissions     {n} rules in {f}", go))
     return acts
+
+
+def drop_empty_caveman_state() -> None:
+    """
+    After uninstall + forget, caveman's state files in ~/.claude are left empty: remove them, unless an installed plugin still
+    ships the hooks that write them (caveman's src/hooks/caveman-activate.js)
+    """
+    try:
+        installed = json.loads((CLAUDE / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")).get("plugins", {})
+    except Exception:
+        return
+    paths = {e.get("installPath") for v in installed.values() for e in v if isinstance(e, dict) and e.get("installPath")}
+    if any((Path(p) / "src" / "hooks" / "caveman-activate.js").exists() for p in paths):
+        return
+    for p in (CLAUDE / ".caveman-sessions", CLAUDE / ".caveman-history.jsonl", CLAUDE / ".caveman-mode-log.jsonl"):
+        try:
+            if p.is_dir() and not any(p.iterdir()):
+                p.rmdir()
+            elif p.is_file() and p.stat().st_size == 0:
+                p.unlink()
+        except OSError:
+            pass
 
 
 def main() -> int:
@@ -222,6 +269,11 @@ def main() -> int:
         return 1
 
     acts = plan(target, raw)
+    # a path through a link (macOS: /var and /tmp are links to /private/...) is recorded by Claude Code under its real path
+    real = Path(os.path.realpath(raw))
+    if real != raw:
+        seen = {desc for desc, _ in acts}
+        acts += [(desc, go) for desc, go in plan(norm(str(real)), real) if desc not in seen]
     if not acts:
         print(f"No references to {raw}.")
         return 0
@@ -236,6 +288,7 @@ def main() -> int:
     for _, go in acts:
         go()
     print(f"Done: {len(acts)} item(s) removed.")
+    drop_empty_caveman_state()
     return 0
 
 

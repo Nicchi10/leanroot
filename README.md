@@ -131,6 +131,8 @@ The largest fixed cost is often outside your files:
 - Several workspaces on one machine work (install each one). They share one caveman copy, and each hook acts only inside its own root. But with `--tmp-in-root`, every workspace's scratchpads land in the one hosting `CLAUDE_CODE_TMPDIR`, and Claude Code always allows scratchpad writes, so a second workspace writes inside the first. Use `--tmp-in-root` only with a single workspace
 - Shell commands are not hard-blocked by the perimeter: Claude Code asks before a command that names an outside path, and `CLAUDE.md` tells the agent not to try
 - Claude Code's settings change fast: `doctor.py --live` is the way to know it still works on your version
+- Don't put the workspace in the system temp folder (`/tmp`, `/var/folders`): Claude Code doesn't load project `CLAUDE.md` / `CLAUDE.local.md` there
+- To leave no trace of a workspace: `install.py <root> --uninstall`, delete the folder, then `python workspace/forget.py <root>` from this repo. Backups of your settings stay in `~/.claude/backups`
 
 ## Contributing
 

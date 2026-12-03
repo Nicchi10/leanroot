@@ -165,8 +165,24 @@ def git_exclude(folder: Path, entry: str, check: bool) -> bool:
         return False
     if not check:
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        exclude.write_text(current.rstrip("\n") + ("\n" if current.strip() else "") + entry + "\n", encoding="utf-8")
+        exclude.write_text(add_excluded(current, entry), encoding="utf-8")
     return True
+
+
+EXCLUDE_START, EXCLUDE_END = "# leanroot:start", "# leanroot:end"
+
+
+def add_excluded(text: str, entry: str) -> str:
+    """
+    `text` of a .git/info/exclude with `entry` added inside leanroot's marked block (created at the end if missing):
+    install.py --uninstall removes the block and leaves the user's own lines alone. Same format in install.py
+    """
+    lines = text.splitlines()
+    if EXCLUDE_END in lines:
+        lines.insert(lines.index(EXCLUDE_END), entry)
+    else:
+        lines += [EXCLUDE_START, entry, EXCLUDE_END]
+    return "\n".join(lines) + "\n"
 
 
 def apply(folder: Path, check: bool) -> tuple[bool, bool, list[str]]:

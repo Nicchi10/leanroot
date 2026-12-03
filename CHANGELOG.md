@@ -14,7 +14,9 @@ Versions follow [Semantic Versioning](https://semver.org/). The version lives in
 - `install.py --dry-run`: lists the folders bootstrap would set up
 - the workspace's caveman is off in user settings and on in each folder of the root: outside the root none of its skills are listed, a global caveman works as before (unless `caveman_scope` is `everywhere`)
 - `bootstrap.py` hook: a session opened in a deeper folder of the root (not inside a git repo, whose settings already reach it) gets that folder set up; `--uninstall` finds those folders too
-- `doctor.py --live`: the workspace's caveman skills are listed inside the root and not outside
+- `doctor.py`: caveman's mode is checked with caveman's own resolver (`node`); the live check of the mode is gone, since `claude -p` sessions start caveman in `manual` (off) by caveman's design. Live: the workspace's caveman skills are listed inside the root and not outside
+- `install.py --uninstall` leaves no trace: removes the plugin cache `claude plugin uninstall` leaves behind, caveman's empty state files, the git excludes it added (now in a marked block of `.git/info/exclude`, your own lines stay) and puts caveman's user config back as it was before the first install (deleted if install created it)
+- `forget.py`: matches the real path too (macOS `/var` and `/tmp` are links, so `doctor --live` left its outside folders behind), forgets empty entries of sub-folders (Claude Code's repo-root `memory/`) and the plugin installs Claude Code records per folder in `installed_plugins.json`
 
 ## 0.1.0
 

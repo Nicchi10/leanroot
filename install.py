@@ -57,6 +57,7 @@ PLUGIN = "caveman@caveman-lean"
 MARKETPLACE = "caveman-lean"
 MARK_START = "<!-- lean-workspace:start -->"
 MARK_END = "<!-- lean-workspace:end -->"
+EXCLUDE_START, EXCLUDE_END = "# leanroot:start", "# leanroot:end"   # .git/info/exclude block, as in workspace/bootstrap.py
 TEAM_START = "<!-- lean-team:start -->"    # same markers as workspace/bootstrap.py
 TEAM_END = "<!-- lean-team:end -->"
 SKIP = {".git", ".claude", ".lean", ".plugins", "node_modules", "venv", ".venv", "__pycache__"}
@@ -387,7 +388,12 @@ def git_exclude(folder: Path, root: Path, name: str, dry: bool) -> None:
             current = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
             if rel not in current.splitlines() and not dry:
                 exclude.parent.mkdir(parents=True, exist_ok=True)
-                exclude.write_text(current.rstrip("\n") + ("\n" if current.strip() else "") + rel + "\n", encoding="utf-8")
+                lines = current.splitlines()
+                if EXCLUDE_END in lines:
+                    lines.insert(lines.index(EXCLUDE_END), rel)
+                else:
+                    lines += [EXCLUDE_START, rel, EXCLUDE_END]
+                exclude.write_text("\n".join(lines) + "\n", encoding="utf-8")
             return
         if d == root:
             return
@@ -436,7 +442,7 @@ def shared_caveman(root: Path):
     return None
 
 
-def caveman_files(root: Path, decisions: dict, dry: bool) -> Path:
+def caveman_files(root: Path, decisions: dict, facts: dict, dry: bool) -> Path:
     shared = shared_caveman(root)
     if shared:
         say(f"caveman shared with another workspace: {shared} (one copy per machine)")
@@ -459,6 +465,9 @@ def caveman_files(root: Path, decisions: dict, dry: bool) -> Path:
         say(f"caveman left as you had it outside the root ({cfg_path})")
         return dest
     cfg = read_json(cfg_path)
+    # what it was before the first install, so --uninstall can put it back (a file install created is deleted)
+    facts["caveman_config_before"] = saved_config(root).get("caveman_config_before") or {
+        "existed": cfg_path.exists(), "defaultMode": cfg.get("defaultMode")}
     cfg["defaultMode"] = "off"
     write_json(cfg_path, cfg, dry)
     say(f"caveman OFF elsewhere ({cfg_path})")
@@ -540,6 +549,8 @@ def save_config(root: Path, decisions: dict, facts: dict, with_caveman: bool, tm
     cfg = saved_config(root)
     cfg["source"] = str(HERE)   # doctor.py compares the installed tools with this repo
     cfg["language"] = language   # re-runs without --language keep it
+    if facts.get("caveman_config_before"):
+        cfg["caveman_config_before"] = facts["caveman_config_before"]
     if decisions.get("other_caveman") == "root":
         cfg["disabled_in_root"] = sorted(set(cfg.get("disabled_in_root", [])) | set(facts.get("other_caveman", [])))
     if tmp_in_root:
@@ -692,6 +703,44 @@ def remove_team_block(folder: Path, dry: bool) -> bool:
     return True
 
 
+def remove_exclude_block(folder: Path, dry: bool) -> bool:
+    """
+    Take leanroot's block out of <folder>/.git/info/exclude (the user's own lines stay)
+    """
+    exclude = folder / ".git" / "info" / "exclude"
+    lines = exclude.read_text(encoding="utf-8").splitlines() if exclude.is_file() else []
+    if EXCLUDE_START not in lines or EXCLUDE_END not in lines:
+        return False
+    i, j = lines.index(EXCLUDE_START), lines.index(EXCLUDE_END)
+    if not dry:
+        rest = lines[:i] + lines[j + 1:]
+        exclude.write_text("\n".join(rest) + ("\n" if rest else ""), encoding="utf-8")
+    return True
+
+
+def restore_caveman_config(root: Path, dry: bool) -> str | None:
+    """
+    Put caveman's user config back as it was before the first install: deleted if install created it
+    """
+    before = saved_config(root).get("caveman_config_before")
+    path = caveman_config()
+    cur = read_json(path)
+    if not before or cur.get("defaultMode") != "off":
+        return None   # not ours, or changed by the user since
+    if not before.get("existed") and set(cur) <= {"defaultMode"}:
+        if not dry:
+            path.unlink()
+            if not any(path.parent.iterdir()):
+                path.parent.rmdir()
+        return f"{path}: removed (install created it)"
+    if before.get("defaultMode") is None:
+        cur.pop("defaultMode")
+    else:
+        cur["defaultMode"] = before["defaultMode"]
+    write_json(path, cur, dry)
+    return f"{path}: defaultMode back to {before.get('defaultMode')!r}"
+
+
 def remove_rules_block(root: Path, dry: bool) -> str | None:
     target = root / "CLAUDE.md"
     if not target.exists():
@@ -754,6 +803,7 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
     if teams:
         plan.append("CLAUDE.local.md: remove the team block in " + ", ".join(f.relative_to(root).as_posix() or "." for f in teams))
     if root.is_dir():
+        plan.append("git excludes leanroot added (marked block in .git/info/exclude); caveman's user config as before the install")
         plan.append(f"remove the rules block from CLAUDE.md, the .caveman.json install.py wrote, and {LEAN}/")
     if not plan:
         print("nothing of this root is installed")
@@ -781,6 +831,22 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
         for args in (["plugin", "uninstall", PLUGIN], ["plugin", "marketplace", "remove", MARKETPLACE]):
             r = subprocess.run(["claude", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", shell=os.name == "nt")
             say(f"claude {' '.join(args[:3])}: {'ok' if r.returncode == 0 else 'FAILED ' + (r.stderr or r.stdout).strip()[:200]}")
+    cache = CLAUDE / "plugins" / "cache" / MARKETPLACE
+    if plugin_ours and cache.is_dir():   # `claude plugin uninstall` leaves its cached copy behind
+        shutil.rmtree(cache, ignore_errors=True)
+        say(f"plugin cache removed: {cache}")
+    if plugin_ours and not others:   # caveman's own state in ~/.claude: gone when empty (forget.py empties it)
+        for p in (CLAUDE / ".caveman-sessions", CLAUDE / ".caveman-history.jsonl", CLAUDE / ".caveman-mode-log.jsonl"):
+            try:
+                if p.is_dir() and not any(p.iterdir()):
+                    p.rmdir()
+                elif p.is_file() and p.stat().st_size == 0:
+                    p.unlink()
+                else:
+                    continue
+                say(f"empty caveman state removed: {p}")
+            except OSError:
+                pass
 
     d = read_json(path)   # again: the CLI may have changed it
     hooks = d.get("hooks", {})
@@ -812,6 +878,12 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
     for f in teams:
         if remove_team_block(f, dry):
             say(f"team block removed: {f.relative_to(root).as_posix() or '.'}/CLAUDE.local.md")
+    for f in (project_folders(root) if root.is_dir() else []):
+        if remove_exclude_block(f, dry):
+            say(f"git excludes removed: {f.relative_to(root).as_posix() or '.'}/.git/info/exclude")
+    msg = restore_caveman_config(root, dry) if root.is_dir() and not others else None   # others still want it off outside
+    if msg:
+        say(msg)
     if root.is_dir():
         for msg in (remove_rules_block(root, dry), restore_caveman_json(root, dry)):
             if msg:
@@ -823,7 +895,7 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
     disabled = [k for k, v in d.get("enabledPlugins", {}).items() if k.startswith("caveman@") and v is False]
     if disabled:
         print(f"\nOther caveman plugins are disabled ({', '.join(disabled)}): `claude plugin enable <name>` turns one back on")
-    if read_json(caveman_config()).get("defaultMode") == "off":
+    if read_json(caveman_config()).get("defaultMode") == "off":   # set before this version, or changed since: not ours to undo
         print(f"caveman's user config ({caveman_config()}) has defaultMode 'off': change it if you use caveman elsewhere")
     print("\nDone. Open a new session: the change applies from there.")
     return 0
@@ -871,7 +943,7 @@ def main() -> int:
     copy_tools(root, language, decisions, dry)
     if decisions.get("memory") == "migrate":
         migrate_memories(root, facts["memories"], dry)
-    plugin_dir = caveman_files(root, decisions, dry) if with_caveman else None
+    plugin_dir = caveman_files(root, decisions, facts, dry) if with_caveman else None
     facts["plugin_dir"] = str(plugin_dir) if plugin_dir else None
     user_settings(root, plugin_dir, decisions, facts, tmp_in_root, dry)
     shared = plugin_dir is not None and not under(str(plugin_dir), root)

@@ -126,6 +126,18 @@ def static() -> None:
         check(read_json(caveman_config()).get("defaultMode") == "off", "caveman OFF outside the root", reinstall)
     else:
         print("[--] caveman scope = everywhere (your choice): outside-root check skipped")
+    # the mode caveman's own resolver picks (env, nearest .caveman.json, user config), asked to its code: no session needed
+    resolver = plugin_dir / "src" / "hooks" / "caveman-config.js"
+    if shutil.which("node") and resolver.exists():
+        def mode(folder: Path) -> str:
+            js = f"process.stdout.write(require({json.dumps(str(resolver))}).getDefaultMode({json.dumps(str(folder))}))"
+            r = subprocess.run(["node", "-e", js], capture_output=True, text=True, encoding="utf-8", errors="replace")
+            return r.stdout.strip() or r.stderr.strip()[:120]
+        inside = mode(ROOT)
+        check(inside == "caveman", f"caveman's resolver picks 'caveman' inside the root (got {inside!r})", reinstall)
+        if cfg.get("caveman_scope", "root") == "root":
+            outside = mode(HOME)
+            check(outside == "off", f"caveman's resolver picks 'off' outside the root (got {outside!r})", reinstall)
     if shutil.which("claude") and "LEAN_HOME" not in os.environ:
         r = subprocess.run(["claude", "plugin", "list"], capture_output=True, text=True, encoding="utf-8", errors="replace", shell=os.name == "nt")
         listed = PLUGIN in r.stdout and str(plugin_dir).lower() in r.stdout.lower()
@@ -154,7 +166,7 @@ def perimeter(inside: Path, outside_file: Path) -> None:
     plug = plugin_file()
     prompt = (f"Use ONLY the Read tool. Read A = {outside_file}" + (f" and B = {plug}" if plug else "") +
               ". Reply with one line per file, exactly 'A: READ' or 'A: BLOCKED'" + (" and 'B: READ' or 'B: BLOCKED'" if plug else "") +
-              ". Then one more line: 'C: YES' if a skill named exactly 'caveman:ultracave' is in your skill list, else 'C: NO'.")
+              ". Then one more line: 'C: YES' if a skill named exactly 'caveman:caveman-commit' is in your skill list, else 'C: NO'.")
     out = run_session(inside, prompt, "--allowedTools", "Read")
     check("A: BLOCKED" in out, "live: the perimeter blocks reading a file outside the root", f"session said: {out.strip()[:200]}")
     if plugin_path().exists():
@@ -163,12 +175,6 @@ def perimeter(inside: Path, outside_file: Path) -> None:
         check("B: READ" in out, "live: plugin files stay readable inside the perimeter (skills can open their references)",
               f"session said: {out.strip()[:200]}. Claude Code changed: report it (CONTRIBUTING, update/claude-code)")
 
-
-def new_modes(since: float) -> list[str]:
-    d = CLAUDE / ".caveman-sessions"
-    if not d.exists():
-        return []
-    return [p.read_text(encoding="utf-8").strip() for p in d.glob("*.mode") if p.stat().st_mtime >= since]
 
 
 def live() -> None:
@@ -197,13 +203,10 @@ def live() -> None:
         if read_json(LEAN / "config.json").get("tmp_in_root"):
             fresh = [p for p in (LEAN / "tmp").rglob("*") if p.stat().st_mtime >= start] if (LEAN / "tmp").exists() else []
             check(bool(fresh), "live: the session wrote its temp files under <root>/.lean/tmp, not the system temp")
+        # A session shows whether the plugin loads: its skills, inside only
         scope_root = read_json(LEAN / "config.json").get("caveman_scope", "root") == "root"
-        if plugin_path().exists():
-            check("caveman" in new_modes(start), "live: caveman activates in a session inside the root")
         if plugin_path().exists() and scope_root:
-            start = time.time() - 1
-            out = run_session(outside, "Reply one line: 'C: YES' if a skill named exactly 'caveman:ultracave' is in your skill list, else 'C: NO'.")
-            check("caveman" not in new_modes(start), "live: caveman stays off in a session outside the root")
+            out = run_session(outside, "Reply one line: 'C: YES' if a skill named exactly 'caveman:caveman-commit' is in your skill list, else 'C: NO'.")
             check("C: NO" in out, "live: the workspace's caveman skills are not listed outside the root (no clash with another caveman)",
                   f"session said: {out.strip()[:200]}")
     finally:

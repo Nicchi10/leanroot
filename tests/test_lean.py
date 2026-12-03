@@ -171,6 +171,19 @@ class Workspace(unittest.TestCase):
         self.assertEqual((proj / "CLAUDE.local.md").read_text(encoding="utf-8"), notes)
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_uninstall_removes_only_its_git_excludes(self):
+        proj = self.root / "proj"
+        self.git(proj, "init", "-q")
+        exclude = proj / ".git" / "info" / "exclude"
+        exclude.write_text("# mine\n*.log\n", encoding="utf-8")
+        self.install()
+        self.assertIn("# leanroot:start", self.excludes(proj))
+        self.assertIn("*.log", self.excludes(proj))
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(exclude.read_text(encoding="utf-8"), "# mine\n*.log\n")
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_team_block_alone_and_uninstall(self):
         proj = self.root / "proj"
         (proj / ".lean-team").write_text("", encoding="utf-8")
@@ -236,6 +249,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse((self.root / "proj" / ".claude").exists())
         self.assertTrue(self.settings()["enabledPlugins"]["caveman@other"])
+        self.assertFalse((self.tmp / "appdata" / "caveman").exists(), "caveman's user config: install created it, uninstall removed it")
 
     def test_hook_guards_deep_folder(self):
         self.install()
@@ -260,6 +274,64 @@ class Workspace(unittest.TestCase):
         deep.mkdir(parents=True)
         self.assertEqual(self.hook(deep), "", "the repo's own settings reach it: nothing to do")
         self.assertFalse((deep / ".claude").exists())
+
+    def test_uninstall_restores_existing_caveman_config(self):
+        cfg = self.tmp / "appdata" / "caveman" / "config.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"defaultMode": "ultra", "reinforce": False}), encoding="utf-8")
+        shared = self.tmp / "shared-caveman"
+        (shared / ".claude-plugin").mkdir(parents=True)
+        (shared / "MODIFICATIONS.md").write_text("caveman-lean\n", encoding="utf-8")
+        user = {"extraKnownMarketplaces": {"caveman-lean": {"source": {"source": "directory", "path": str(shared)}}}}
+        (self.home / ".claude" / "settings.json").write_text(json.dumps(user), encoding="utf-8")
+        r = self.run_py(REPO / "install.py", self.root, "--yes", "--no-cli", "--choose", "caveman_scope=root")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["defaultMode"], "off")
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(cfg.read_text(encoding="utf-8")), {"defaultMode": "ultra", "reinforce": False})
+
+    @unittest.skipIf(os.name == "nt", "needs a symlink")
+    def test_forget_matches_real_path_through_link(self):
+        self.install()
+        real = self.tmp / "real"
+        (real / "gone").mkdir(parents=True)
+        link = self.tmp / "link"
+        link.symlink_to(real, target_is_directory=True)
+        proj = self.home / ".claude" / "projects" / "x-gone"
+        proj.mkdir(parents=True)
+        (proj / "s1.jsonl").write_text(json.dumps({"cwd": str(real / "gone")}) + "\n", encoding="utf-8")
+        shutil.rmtree(real / "gone")
+        r = self.run_py(self.root / ".lean" / "forget.py", link / "gone", "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(proj.exists(), r.stdout)
+
+    def test_forget_empty_subfolder_entry_only(self):
+        import re
+        self.install()
+        gone = self.tmp / "gone"
+        enc = re.sub(r"[^A-Za-z0-9]", "-", str(gone)).lower()
+        projects = self.home / ".claude" / "projects"
+        (projects / (enc + "-repo") / "memory").mkdir(parents=True)          # empty: Claude Code's repo-root entry
+        (projects / (enc + "-keep") / "memory").mkdir(parents=True)
+        (projects / (enc + "-keep") / "memory" / "note.md").write_text("x", encoding="utf-8")   # content: name alone not enough
+        r = self.run_py(self.root / ".lean" / "forget.py", gone, "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((projects / (enc + "-repo")).exists())
+        self.assertTrue((projects / (enc + "-keep")).exists())
+
+    def test_forget_drops_plugin_installs_of_folder(self):
+        self.install()
+        gone = self.tmp / "gone"
+        ip = self.home / ".claude" / "plugins" / "installed_plugins.json"
+        ip.parent.mkdir(parents=True)
+        keep = {"scope": "user", "installPath": "/x"}
+        ip.write_text(json.dumps({"version": 2, "plugins": {
+            "a@m": [keep, {"scope": "local", "projectPath": str(gone / "app"), "installPath": "/x"}],
+            "b@m": [{"scope": "project", "projectPath": str(gone), "installPath": "/y"}]}}), encoding="utf-8")
+        r = self.run_py(self.root / ".lean" / "forget.py", gone, "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(ip.read_text(encoding="utf-8"))["plugins"], {"a@m": [keep]})
 
     # uninstall
 
