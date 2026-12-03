@@ -14,6 +14,7 @@ Removed, for that folder and everything under it:
   ~/.claude/file-history/<session>   edit checkpoints of those chats
   ~/.claude/session-env/<session>    their saved environments
   ~/.claude/.caveman-sessions + caveman logs   lines of those sessions
+  ~/.claude/ponytail-modes/<hash>    ponytail mode of the folder and of its sessions' folders
   <temp>/claude*/*/<session>         their scratchpads (CLAUDE_CODE_TMPDIR or the system temp)
   ~/.claude/history.jsonl            prompt history (up-arrow) lines
   ~/.claude.json                     "projects" entries, githubRepoPaths
@@ -26,6 +27,7 @@ deleted for good (no Recycle Bin / Trash). On macOS / Linux run it with python3.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -109,6 +111,7 @@ def plan(target: str, raw: Path):
     acts = []          # (description, action)
     sessions = set()
 
+    folders = {str(raw)}   # the folder and the sessions' folders under it: ponytail keeps a mode per project folder
     for d in sorted((CLAUDE / "projects").glob("*")):
         if not d.is_dir():
             continue
@@ -117,7 +120,14 @@ def plan(target: str, raw: Path):
         hit = under(cwd, target) if cwd else (d.name.lower() == encoded(raw) or (empty and d.name.lower().startswith(encoded(raw) + "-")))
         if hit:
             sessions |= {f.stem for f in d.glob("*.jsonl")}
+            folders |= {cwd} if cwd else set()
             acts.append((f"chats/memory    {d.name}", lambda d=d: shutil.rmtree(d)))
+
+    # ponytail: ~/.claude/ponytail-modes/<sha256 of the project folder, as Node's path.normalize writes it>
+    for f in sorted(folders):
+        p = CLAUDE / "ponytail-modes" / hashlib.sha256(os.path.normpath(f).encode("utf-8")).hexdigest()
+        if p.is_file():
+            acts.append((f"ponytail        {p.name[:12]}", lambda p=p: p.unlink()))
 
     for sub in ("file-history", "session-env"):
         for sid in sorted(sessions):

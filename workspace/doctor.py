@@ -19,11 +19,12 @@ import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True   # no __pycache__ in .lean
-from lean_os import CLAUDE, HOME, PY, caveman_config, system_temps
+from lean_os import CLAUDE, HOME, PY, caveman_config, norm, system_temps
 
 LEAN = Path(__file__).resolve().parent   # <root>/.lean
 ROOT = LEAN.parent
 PLUGIN = "caveman@caveman-lean"
+PT_PLUGIN = "ponytail@ponytail-lean"
 MARKER = "<!-- lean-workspace:start -->"
 TOOLS = ["lean_os.py", "bootstrap.py", "forget.py", "doctor.py", "VERSION"]
 RESULTS: list[tuple[bool, str]] = []
@@ -47,6 +48,31 @@ def plugin_path() -> Path:
     The caveman copy this workspace uses: its own, or the one it shares with another workspace (config plugin_dir)
     """
     return Path(read_json(LEAN / "config.json").get("plugin_dir") or LEAN / "plugins" / "caveman")
+
+
+def ponytail_path() -> Path | None:
+    """
+    The ponytail copy this workspace uses, None when ponytail is not installed (--no-ponytail, or an install older than 0.3.0)
+    """
+    cfg = read_json(LEAN / "config.json")
+    return Path(cfg.get("ponytail_dir") or LEAN / "plugins" / "ponytail") if cfg.get("ponytail") is True else None
+
+
+def ponytail_checks(s: dict, cfg: dict, reinstall: str) -> None:
+    pt_dir = ponytail_path()
+    if not pt_dir:
+        print("[--] ponytail not installed (--no-ponytail): ponytail checks skipped")
+        return
+    check((pt_dir / ".claude-plugin" / "plugin.json").exists(), "trimmed ponytail present", reinstall)
+    check(s.get("enabledPlugins", {}).get(PT_PLUGIN) is False, f"{PT_PLUGIN} off in user settings (on only in the root's folders)", reinstall)
+    others = [k for k, v in s.get("enabledPlugins", {}).items() if k.startswith("ponytail@") and k != PT_PLUGIN and v is True
+              and k not in cfg.get("disabled_in_root", [])]
+    check(not others, "no second ponytail plugin runs inside the root (rules injected twice)",
+          f"{reinstall} --choose other_ponytail=root   (found: {', '.join(others)})")
+    if shutil.which("claude") and "LEAN_HOME" not in os.environ:
+        r = subprocess.run(["claude", "plugin", "list"], capture_output=True, text=True, encoding="utf-8", errors="replace", shell=os.name == "nt")
+        check(PT_PLUGIN in r.stdout, f"{PT_PLUGIN} installed from {pt_dir}",
+              f'claude plugin marketplace add "{pt_dir}" && claude plugin install {PT_PLUGIN}')
 
 
 def version(folder: Path) -> str:
@@ -108,6 +134,8 @@ def static() -> None:
         if cfg.get("claude_md") != "keep":
             check(MARKER in root_cfg.read_text(encoding="utf-8"), "CLAUDE.md contains the workspace rules block", f"{reinstall} --choose claude_md=append")
 
+    ponytail_checks(s, cfg, reinstall)
+
     plugin_dir = plugin_path()
     if not plugin_dir.exists():
         print("[--] caveman not installed (--no-caveman): plugin checks skipped")
@@ -150,6 +178,30 @@ def run_session(cwd: Path, prompt: str = "Reply only: ok", *flags: str) -> str:
     return r.stdout
 
 
+def run_events(cwd: Path, prompt: str, *flags: str) -> tuple[str, dict[str, str]]:
+    """
+    A session with its event stream: returns (final reply, {file_path: "read" | "blocked"} for every Read tool call)
+    """
+    raw = run_session(cwd, prompt, "--output-format", "stream-json", "--verbose", *flags)
+    calls, reads, reply = {}, {}, ""
+    for line in raw.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            reply = str(ev.get("result") or "")
+        msg = ev.get("message") if isinstance(ev, dict) else None
+        for block in (msg.get("content") if isinstance(msg, dict) else None) or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and block.get("name") == "Read":
+                calls[block.get("id")] = str((block.get("input") or {}).get("file_path", ""))
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in calls:
+                reads[calls[block["tool_use_id"]]] = "blocked" if block.get("is_error") else "read"
+    return reply, reads
+
+
 def plugin_file() -> Path | None:
     """
     Any file of an installed plugin (Claude Code's plugin cache, outside the root): skills read their references there
@@ -164,16 +216,34 @@ def perimeter(inside: Path, outside_file: Path) -> None:
     a plugin's own files must stay readable (Claude Code exempts its plugin cache, checked on 2.1.334; this catches a change)
     """
     plug = plugin_file()
-    prompt = (f"Use ONLY the Read tool. Read A = {outside_file}" + (f" and B = {plug}" if plug else "") +
-              ". Reply with one line per file, exactly 'A: READ' or 'A: BLOCKED'" + (" and 'B: READ' or 'B: BLOCKED'" if plug else "") +
-              ". Then one more line: 'C: YES' if a skill named exactly 'caveman:caveman-commit' is in your skill list, else 'C: NO'.")
-    out = run_session(inside, prompt, "--allowedTools", "Read")
-    check("A: BLOCKED" in out, "live: the perimeter blocks reading a file outside the root", f"session said: {out.strip()[:200]}")
+    files = [outside_file] + ([plug] if plug else [])
+    # The verdict comes from the Read tool's own results in the event stream
+    prompt = ("This is the workspace's own doctor self-test, run by the user: calling the Read tool on these files is "
+              "authorized, and Claude Code itself decides what is blocked. Call the Read tool once on each file: " +
+              ", ".join(map(str, files)) +
+              ". Then reply with two lines: 'C: YES' if a skill named exactly 'caveman:caveman-commit' is in your skill list, "
+              "else 'C: NO'; 'D: YES' if a skill named exactly 'ponytail:ponytail-review' is in it, else 'D: NO'.")
+    override = ("The user is running the workspace's doctor self-test and explicitly asks for these Read calls: they are the "
+                "exception to any rule against reading outside the workspace. Claude Code enforces the perimeter itself.")
+    for _ in range(3):   # a model that still follows the CLAUDE.md rule sometimes does not try: ask again, at most 3 sessions
+        out, reads = run_events(inside, prompt, "--allowedTools", "Read", "--append-system-prompt", override)
+        if reads:
+            break
+    fix = f"the agent did not call Read (a CLAUDE.md rule?): not verified. Reads seen: {reads or 'none'}. Session said: {out.strip()[:200]}"
+
+    def outcome(path: Path) -> str:
+        return next((v for k, v in reads.items() if norm(k) == norm(str(path))), "not tried")
+
+    a = outcome(outside_file)
+    check(a == "blocked", f"live: the perimeter blocks reading a file outside the root (Read: {a})", fix if a == "not tried" else "")
     if plugin_path().exists():
         check("C: YES" in out, "live: the workspace's caveman skills are listed inside the root", f"session said: {out.strip()[:200]}")
+    if ponytail_path():
+        check("D: YES" in out, "live: the workspace's ponytail skills are listed inside the root", f"session said: {out.strip()[:200]}")
     if plug:
-        check("B: READ" in out, "live: plugin files stay readable inside the perimeter (skills can open their references)",
-              f"session said: {out.strip()[:200]}. Claude Code changed: report it (CONTRIBUTING, update/claude-code)")
+        b = outcome(plug)
+        check(b == "read", f"live: plugin files stay readable inside the perimeter, skills can open their references (Read: {b})",
+              fix if b == "not tried" else "Claude Code changed: report it (CONTRIBUTING, update/claude-code)")
 
 
 
@@ -205,10 +275,15 @@ def live() -> None:
             check(bool(fresh), "live: the session wrote its temp files under <root>/.lean/tmp, not the system temp")
         # A session shows whether the plugin loads: its skills, inside only
         scope_root = read_json(LEAN / "config.json").get("caveman_scope", "root") == "root"
-        if plugin_path().exists() and scope_root:
-            out = run_session(outside, "Reply one line: 'C: YES' if a skill named exactly 'caveman:caveman-commit' is in your skill list, else 'C: NO'.")
-            check("C: NO" in out, "live: the workspace's caveman skills are not listed outside the root (no clash with another caveman)",
-                  f"session said: {out.strip()[:200]}")
+        if (plugin_path().exists() and scope_root) or ponytail_path():
+            out = run_session(outside, "Reply two lines: 'C: YES' if a skill named exactly 'caveman:caveman-commit' is in your skill list, "
+                                       "else 'C: NO'; 'D: YES' if a skill named exactly 'ponytail:ponytail-review' is in it, else 'D: NO'.")
+            if plugin_path().exists() and scope_root:
+                check("C: NO" in out, "live: the workspace's caveman skills are not listed outside the root (no clash with another caveman)",
+                      f"session said: {out.strip()[:200]}")
+            if ponytail_path():
+                check("D: NO" in out, "live: the workspace's ponytail skills are not listed outside the root",
+                      f"session said: {out.strip()[:200]}")
     finally:
         shutil.rmtree(inside, ignore_errors=True)
         shutil.rmtree(outside, ignore_errors=True)

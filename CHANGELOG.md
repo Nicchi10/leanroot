@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). The version lives in `VERSION`: `install.py` copies it into `<workspace>/.lean/`, and `doctor.py` reports when the installed tools differ from the repo they came from.
 
+## 0.3.0
+
+- ponytail: `fetch_ponytail.py` fetches a trimmed copy (v5.3.3: mode hooks, skills `ponytail`, `ponytail-review`, `ponytail-help`; band ledger, other agents' files and assets dropped, 13 MB to 0.1 MB) into `.lean/plugins/ponytail`
+- `install.py`: ponytail registered off in user settings and on in each folder of the root, `--no-ponytail`, preflight clash `other_ponytail` (root / disable / abort), `--uninstall` removes it with its cache and state files
+- `bootstrap.py`: ponytail's mode and codebase map set per folder (`PONYTAIL_DEFAULT_MODE`, `PONYTAIL_MAP` from `ponytail_mode`, `ponytail_map` in `config.json`; map off by default)
+- `doctor.py`: ponytail checks; live: its skills are listed inside the root and not outside
+- `doctor.py --live`: the perimeter checks read the Read tool's real results from the session's event stream (`stream-json`), not the agent's reply: a refusal (a workspace `CLAUDE.md` forbidding outside reads) is reported as not verified instead of passing as blocked, and the session is asked again, at most 3 times
+- `forget.py`: removes ponytail's per-folder mode (`~/.claude/ponytail-modes`)
+
 ## 0.2.0
 
 - `bootstrap.py`: team repos. An empty `.lean-team` file in a folder adds a rules block to its `CLAUDE.local.md` (team formats win over caveman, tracked agent files untouched), removing the file removes the block

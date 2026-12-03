@@ -25,7 +25,8 @@ What it sets:
 | `additionalDirectories` = root | Every project can read its siblings |
 | `autoMemoryEnabled: false` | Notes live in each project's `CLAUDE.local.md` instead. Not set when `auto_memory` is true |
 | `plansDirectory: .plans` | Plan-mode files stay in `<project>/.plans` (git-excluded) instead of `~/.claude/plans` |
-| caveman marketplace + plugin | Enabled in each folder |
+| caveman and ponytail marketplaces + plugins | Enabled in each folder (ponytail only when installed) |
+| `env` `PONYTAIL_DEFAULT_MODE`, `PONYTAIL_MAP` | ponytail's mode (`ponytail_mode`, default `full`) and codebase map (`ponytail_map`, default off: about 500 tokens per session) from `config.json`, so your own ponytail config does not decide inside the root |
 | plugins in `disabled_in_root` (config) | Disabled in each folder, e.g. another caveman you keep using outside the root: inside, only the workspace's tools run |
 
 `CLAUDE.md` is inherited by sub-folders, so it lives once, in the root.
@@ -111,3 +112,7 @@ It removes chat transcripts, titles and memory, edit checkpoints, saved environm
 | `tmp_max_age_days` | Age after which `.lean/tmp` items are deleted (default 7) |
 | `tmp_in_root` | Set by `--tmp-in-root` |
 | `plugin_dir` | The caveman copy in use, when it belongs to another workspace (one copy per machine) |
+| `ponytail` | `true` when ponytail is installed (`--no-ponytail` sets `false`) |
+| `ponytail_dir` | The ponytail copy in use, when it belongs to another workspace |
+| `ponytail_mode` | `lite`, `full` (default) or `ultra` |
+| `ponytail_map` | `true` adds ponytail's codebase map (function and class names) to every session: about 500 tokens, off by default |
