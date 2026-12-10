@@ -9,6 +9,7 @@ Versions follow [Semantic Versioning](https://semver.org/). The version lives in
 - `install.py --uninstall`: removes the `~/.claude/hooks` folder install made for caveman's status line when it is left empty
 - `lean_os.py`: caveman's user config is looked up in caveman's own order (`$XDG_CONFIG_HOME`, then `%APPDATA%` on Windows only, then `~/.config`). With `LEAN_APPDATA` set on macOS / Linux, install wrote it where caveman does not read and `doctor` failed
 - tests: caveman comes from a fake local repo (`LEAN_CAVEMAN_UPSTREAM`), so install, status line and uninstall run with caveman too
+- CI: `upstream` workflow, every Monday and on pull requests that touch the fetch scripts, `install.py` or `workspace/`: fetches the real caveman and ponytail at their pinned commits, installs them into a fake home, runs `doctor.py` and `--uninstall`, and reports newer upstream releases
 
 ## 0.3.0
 

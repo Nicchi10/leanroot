@@ -1,0 +1,65 @@
+name: upstream
+
+# The tests use fake local copies of caveman and ponytail. This fetches the real ones, at the pinned tags and commits,
+# installs them into a throwaway workspace with a fake home, runs doctor.py and --uninstall, and reports newer upstream
+# releases. It fails when upstream moved a pinned tag or no longer has the files fetch_*.py keeps.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "fetch_*.py"
+      - "install.py"
+      - "workspace/**"
+      - ".github/workflows/upstream.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Fetch the real caveman and ponytail (pinned tag and commit)
+        run: |
+          python fetch_caveman.py "$RUNNER_TEMP/fetch/caveman"
+          python fetch_ponytail.py "$RUNNER_TEMP/fetch/ponytail"
+
+      - name: Install, re-run, doctor, uninstall (fake home)
+        run: |
+          t="$RUNNER_TEMP/e2e"
+          mkdir -p "$t/home/.claude" "$t/appdata" "$t/xdg" "$t/ws/proj"
+          echo "proj" > "$t/ws/proj/README.md"
+          export LEAN_HOME="$t/home" LEAN_APPDATA="$t/appdata" XDG_CONFIG_HOME="$t/xdg"
+          python install.py "$t/ws" --yes --tmp-in-root --no-cli
+          python install.py "$t/ws" --yes --tmp-in-root --no-cli
+          python "$t/ws/.lean/doctor.py"
+          python install.py "$t/ws" --uninstall --yes --no-cli
+          # what may stay: settings backups, the settings file, the project
+          if [ "$(ls -A "$t/home/.claude" | tr '\n' ' ')" != "backups settings.json " ] || [ -n "$(ls -A "$t/xdg")" ] \
+             || [ -n "$(ls -A "$t/appdata")" ] || [ "$(ls -A "$t/ws")" != "proj" ]; then
+            echo "::error::uninstall left something behind"
+            ls -AR "$t/home/.claude" "$t/xdg" "$t/appdata" "$t/ws"
+            exit 1
+          fi
+
+      - name: Newer upstream releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for p in caveman ponytail; do
+            read -r ours repo <<< "$(python -c "import fetch_$p as f; print(f.DEFAULT_REF, f.OFFICIAL.split('github.com/')[1])")"
+            latest="$(gh api "repos/$repo/releases/latest" -q .tag_name)"
+            if [ "$latest" = "$ours" ]; then
+              echo "- $p: $ours, the latest" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::notice::$p $latest is out (fetched: $ours)"
+              echo "- $p: fetched $ours, upstream has **$latest**" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
