@@ -41,6 +41,8 @@ Include: the problem it solves and, for `savings`, how much it saves and how you
 
 Include: what changed, from which version, and a link to the source.
 
+A new caveman or ponytail version changes `DEFAULT_REF` and `DEFAULT_COMMIT` together in its fetch script. Get the commit with `git ls-remote <upstream> 'refs/tags/<tag>*'`: for an annotated tag it is the `^{}` line.
+
 ## Branches
 
 Name the branch after the area you change plus a short description:

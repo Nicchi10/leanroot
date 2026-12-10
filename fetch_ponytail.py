@@ -5,7 +5,10 @@ Why: every skill a plugin ships is listed to the model in every session, and plu
 plugin also ships rules for a dozen other agents, 11 MB of images and a "band" module that writes a cost ledger to
 ~/.config/ponytail after every turn. This keeps the mode hooks, the status line scripts and three skills
 
-    python fetch_ponytail.py <dest> [--ref v5.3.3]
+    python fetch_ponytail.py <dest> [--ref v5.3.3] [--commit <sha>]
+
+DEFAULT_REF from the official upstream is pinned to DEFAULT_COMMIT: if upstream moves the tag, nothing is installed.
+Another --ref (or LEAN_PONYTAIL_UPSTREAM) is checked only when --commit is given.
 
 <dest> is replaced. Upstream is MIT: its LICENSE is kept and MODIFICATIONS.md states what was removed or changed.
 Requires git.
@@ -20,8 +23,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-UPSTREAM = os.environ.get("LEAN_PONYTAIL_UPSTREAM") or "https://github.com/DietrichGebert/ponytail"   # override: tests only (local fake repo)
+OFFICIAL = "https://github.com/DietrichGebert/ponytail"
+UPSTREAM = os.environ.get("LEAN_PONYTAIL_UPSTREAM") or OFFICIAL   # override: tests only (local fake repo)
 DEFAULT_REF = "v5.3.3"
+DEFAULT_COMMIT = "7801d061243d7b753bad0e0b3c057cd250b11755"   # the commit DEFAULT_REF points to: change both together
 MARKETPLACE = "ponytail-lean"
 
 KEEP_DIRS = [".claude-plugin"]
@@ -33,7 +38,12 @@ KEEP_HOOKS = ["claude-codex-hooks.json", "ponytail-activate.js", "ponytail-confi
 KEEP_SKILLS = ["ponytail", "ponytail-review", "ponytail-help"]   # ponytail = the mode rules, read by the hooks
 
 
-def fetch(dest: Path, ref: str = DEFAULT_REF) -> Path:
+def pinned(ref: str, expect: str | None) -> str | None:
+    """The commit ref must be: the one given, else DEFAULT_COMMIT for DEFAULT_REF from the official upstream"""
+    return expect or (DEFAULT_COMMIT if ref == DEFAULT_REF and UPSTREAM == OFFICIAL else None)
+
+
+def fetch(dest: Path, ref: str = DEFAULT_REF, expect: str | None = None) -> Path:
     dest = dest.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "ponytail"
@@ -42,6 +52,9 @@ def fetch(dest: Path, ref: str = DEFAULT_REF) -> Path:
         if r.returncode != 0:
             raise SystemExit(f"git clone failed: {r.stderr.strip()}")
         commit = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        want = pinned(ref, expect)
+        if want and commit != want:
+            raise SystemExit(f"upstream {ref} is commit {commit}, expected {want}: the tag moved, nothing installed")
         missing = [s for s in KEEP_SKILLS if not (src / "skills" / s).is_dir()] + [h for h in KEEP_HOOKS if not (src / "hooks" / h).is_file()]
         if missing:
             raise SystemExit(f"upstream {ref} lacks {missing}: update KEEP_SKILLS / KEEP_HOOKS")
@@ -90,15 +103,19 @@ def fetch(dest: Path, ref: str = DEFAULT_REF) -> Path:
 
 def main() -> int:
     argv = sys.argv[1:]
-    ref = DEFAULT_REF
-    if "--ref" in argv:
-        i = argv.index("--ref")
-        ref = argv[i + 1]
-        del argv[i:i + 2]
+    opts = {"--ref": DEFAULT_REF, "--commit": None}
+    for o in opts:
+        if o in argv:
+            i = argv.index(o)
+            opts[o] = argv[i + 1]
+            del argv[i:i + 2]
     if len(argv) != 1:
         print(__doc__)
         return 2
-    out = fetch(Path(argv[0]), ref)
+    ref = opts["--ref"]
+    if not pinned(ref, opts["--commit"]):
+        print(f"warning: {ref} is not pinned to a commit, pass --commit <sha> to check it", file=sys.stderr)
+    out = fetch(Path(argv[0]), ref, opts["--commit"])
     print(f"ponytail {ref} -> {out}")
     return 0
 

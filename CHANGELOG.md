@@ -2,6 +2,10 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). The version lives in `VERSION`: `install.py` copies it into `<workspace>/.lean/`, and `doctor.py` reports when the installed tools differ from the repo they came from.
 
+## Unreleased
+
+- `fetch_caveman.py`, `fetch_ponytail.py`: the default tag is pinned to its commit (`DEFAULT_COMMIT`). If upstream moves the tag, the fetch stops and nothing is installed. `--commit <sha>` checks another `--ref`
+
 ## 0.3.0
 
 - ponytail: `fetch_ponytail.py` fetches a trimmed copy (v5.3.3: mode hooks, skills `ponytail`, `ponytail-review`, `ponytail-help`; band ledger, other agents' files and assets dropped, 13 MB to 0.1 MB) into `.lean/plugins/ponytail`

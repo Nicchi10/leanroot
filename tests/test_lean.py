@@ -395,6 +395,19 @@ class Workspace(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("trimmed ponytail present", r.stdout)
 
+    def test_fetch_checks_pinned_commit(self):
+        sha = subprocess.run(["git", "-C", str(self.pt_upstream), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        dest = self.tmp / "pt"
+        (dest / "mine").mkdir(parents=True)
+        r = self.run_py(REPO / "fetch_ponytail.py", dest, "--commit", "0" * 40)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the tag moved", r.stderr)
+        self.assertTrue((dest / "mine").is_dir(), "a moved tag leaves dest untouched")
+        r = self.run_py(REPO / "fetch_ponytail.py", dest, "--commit", sha)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("not pinned", r.stderr)
+        self.assertIn(sha, (dest / "MODIFICATIONS.md").read_text(encoding="utf-8"))
+
     def test_ponytail_map_and_mode_from_config(self):
         self.install()
         cfg_path = self.root / ".lean" / "config.json"

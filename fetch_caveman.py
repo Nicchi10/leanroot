@@ -4,7 +4,10 @@ Fetch caveman (github.com/juliusbrussee/caveman) and keep only the lean part.
 Why: every skill a plugin ships is listed to the model in every session, and plugin skills cannot be hidden one by one (`skillOverrides` does not apply to
 plugins). The full plugin lists 21 skills and 3 agents, this keeps the mode hooks, the status line and a handful of commands
 
-    python fetch_caveman.py <dest> [--ref v4.1.0]
+    python fetch_caveman.py <dest> [--ref v4.1.0] [--commit <sha>]
+
+DEFAULT_REF is pinned to DEFAULT_COMMIT: if upstream moves the tag, nothing is installed.
+Another --ref is checked only when --commit is given.
 
 <dest> is replaced. Upstream is Apache-2.0: its LICENSE and NOTICE are kept and
 MODIFICATIONS.md states what was removed or changed (Apache-2.0 section 4).
@@ -21,6 +24,7 @@ from pathlib import Path
 
 UPSTREAM = "https://github.com/juliusbrussee/caveman"
 DEFAULT_REF = "v4.1.0"
+DEFAULT_COMMIT = "1e91f1306d602d4ca23618701b1185575ae1869b"   # the commit DEFAULT_REF points to: change both together
 MARKETPLACE = "caveman-lean"
 
 # What the hooks need: plugin manifest, src/ (hooks + statusline), commands/,  the three mode rule files, licenses, plus the skills worth keeping
@@ -32,7 +36,12 @@ KEEP_SKILLS = [
 ]
 
 
-def fetch(dest: Path, ref: str = DEFAULT_REF) -> Path:
+def pinned(ref: str, expect: str | None) -> str | None:
+    """The commit ref must be: the one given, else DEFAULT_COMMIT for DEFAULT_REF"""
+    return expect or (DEFAULT_COMMIT if ref == DEFAULT_REF else None)
+
+
+def fetch(dest: Path, ref: str = DEFAULT_REF, expect: str | None = None) -> Path:
     dest = dest.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "caveman"
@@ -40,6 +49,9 @@ def fetch(dest: Path, ref: str = DEFAULT_REF) -> Path:
         if r.returncode != 0:
             raise SystemExit(f"git clone failed: {r.stderr.strip()}")
         commit = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        want = pinned(ref, expect)
+        if want and commit != want:
+            raise SystemExit(f"upstream {ref} is commit {commit}, expected {want}: the tag moved, nothing installed")
         missing = [s for s in KEEP_SKILLS if not (src / "skills" / s).is_dir()]
         if missing:
             raise SystemExit(f"upstream {ref} lacks skills {missing}: update KEEP_SKILLS")
@@ -79,15 +91,19 @@ def fetch(dest: Path, ref: str = DEFAULT_REF) -> Path:
 
 def main() -> int:
     argv = sys.argv[1:]
-    ref = DEFAULT_REF
-    if "--ref" in argv:
-        i = argv.index("--ref")
-        ref = argv[i + 1]
-        del argv[i:i + 2]
+    opts = {"--ref": DEFAULT_REF, "--commit": None}
+    for o in opts:
+        if o in argv:
+            i = argv.index(o)
+            opts[o] = argv[i + 1]
+            del argv[i:i + 2]
     if len(argv) != 1:
         print(__doc__)
         return 2
-    out = fetch(Path(argv[0]), ref)
+    ref = opts["--ref"]
+    if not pinned(ref, opts["--commit"]):
+        print(f"warning: {ref} is not pinned to a commit, pass --commit <sha> to check it", file=sys.stderr)
+    out = fetch(Path(argv[0]), ref, opts["--commit"])
     print(f"caveman {ref} -> {out}")
     return 0
 
