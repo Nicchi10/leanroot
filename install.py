@@ -61,6 +61,7 @@ MARKETPLACE = "caveman-lean"
 PT_PLUGIN = "ponytail@ponytail-lean"
 PT_MARKETPLACE = "ponytail-lean"
 PT_ENV = ("PONYTAIL_DEFAULT_MODE", "PONYTAIL_MAP")   # set by bootstrap.py in each folder of the root
+PT_STATE = (".ponytail-active", ".ponytail-statusline-nudged", "ponytail-modes", "ponytail-statusline.ps1", "ponytail-statusline.sh")
 MARK_START = "<!-- lean-workspace:start -->"
 MARK_END = "<!-- lean-workspace:end -->"
 EXCLUDE_START, EXCLUDE_END = "# leanroot:start", "# leanroot:end"   # .git/info/exclude block, as in workspace/bootstrap.py
@@ -479,11 +480,15 @@ def shared_caveman(root: Path):
     return shared_copy(root, MARKETPLACE)
 
 
-def ponytail_files(root: Path, dry: bool) -> Path:
+def ponytail_files(root: Path, facts: dict, dry: bool) -> Path:
     """
     The trimmed ponytail: this root's own copy, or another workspace's. Its mode is set per folder by bootstrap.py
     (PONYTAIL_DEFAULT_MODE in each settings.local.json), so the user's ponytail config is never touched
     """
+    # ponytail's state already in ~/.claude at the first install: --uninstall keeps it (a re-run keeps the first answer)
+    cfg = saved_config(root)
+    facts["ponytail_state_before"] = (cfg["ponytail_state_before"] if "ponytail_state_before" in cfg
+                                      else [n for n in PT_STATE if (CLAUDE / n).exists()])
     shared = shared_copy(root, PT_MARKETPLACE)
     if shared:
         say(f"ponytail shared with another workspace: {shared} (one copy per machine)")
@@ -620,6 +625,8 @@ def save_config(root: Path, decisions: dict, facts: dict, with_caveman: bool, tm
     cfg["language"] = language   # re-runs without --language keep it
     if facts.get("caveman_config_before"):
         cfg["caveman_config_before"] = facts["caveman_config_before"]
+    if "ponytail_state_before" in facts:
+        cfg["ponytail_state_before"] = facts["ponytail_state_before"]
     for key in ("other_caveman", "other_ponytail"):
         if decisions.get(key) == "root":
             cfg["disabled_in_root"] = sorted(set(cfg.get("disabled_in_root", [])) | set(facts.get(key, [])))
@@ -920,9 +927,19 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
         if ours and cache.is_dir():   # `claude plugin uninstall` leaves its cached copy behind
             shutil.rmtree(cache, ignore_errors=True)
             say(f"plugin cache removed: {cache}")
-    if pt_ours and not others:   # ponytail's state in ~/.claude: mode flags, per-project modes, the status line copy
-        for p in (CLAUDE / ".ponytail-active", CLAUDE / ".ponytail-statusline-nudged", CLAUDE / "ponytail-modes",
-                  CLAUDE / "ponytail-statusline.ps1", CLAUDE / "ponytail-statusline.sh"):
+    if pt_ours and not others:   # ponytail's state in ~/.claude: only what the install did not find, never the status line in use
+        before = saved_config(root).get("ponytail_state_before") if root.is_dir() else None
+        status = str(settings.get("statusLine", {}).get("command", ""))
+        for name in PT_STATE:
+            p = CLAUDE / name
+            if not p.exists():
+                continue
+            why = ("your statusLine runs it" if name in status else
+                   "installed before leanroot recorded it" if before is None else
+                   "there before the install" if name in before else None)
+            if why:
+                say(f"ponytail state kept: {p} ({why})")
+                continue
             try:
                 if p.is_dir():
                     shutil.rmtree(p)
@@ -1050,7 +1067,7 @@ def main() -> int:
         migrate_memories(root, facts["memories"], dry)
     plugin_dir = caveman_files(root, decisions, facts, dry) if with_caveman else None
     facts["plugin_dir"] = str(plugin_dir) if plugin_dir else None
-    ponytail_dir = ponytail_files(root, dry) if with_ponytail else None
+    ponytail_dir = ponytail_files(root, facts, dry) if with_ponytail else None
     facts["ponytail_dir"] = str(ponytail_dir) if ponytail_dir else None
     user_settings(root, plugin_dir, decisions, facts, tmp_in_root, dry, ponytail_dir)
     shared = plugin_dir is not None and not under(str(plugin_dir), root)

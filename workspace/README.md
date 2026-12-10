@@ -116,3 +116,4 @@ It removes chat transcripts, titles and memory, edit checkpoints, saved environm
 | `ponytail_dir` | The ponytail copy in use, when it belongs to another workspace |
 | `ponytail_mode` | `lite`, `full` (default) or `ultra` |
 | `ponytail_map` | `true` adds ponytail's codebase map (function and class names) to every session: about 500 tokens, off by default |
+| `ponytail_state_before` | ponytail's files already in `~/.claude` at the first install: `--uninstall` keeps them. Missing (installs before 0.4.0): it keeps them all |

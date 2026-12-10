@@ -10,6 +10,7 @@ Versions follow [Semantic Versioning](https://semver.org/). The version lives in
 - `lean_os.py`: caveman's user config is looked up in caveman's own order (`$XDG_CONFIG_HOME`, then `%APPDATA%` on Windows only, then `~/.config`). With `LEAN_APPDATA` set on macOS / Linux, install wrote it where caveman does not read and `doctor` failed
 - tests: caveman comes from a fake local repo (`LEAN_CAVEMAN_UPSTREAM`), so install, status line and uninstall run with caveman too
 - CI: `upstream` workflow, every Monday and on pull requests that touch the fetch scripts, `install.py` or `workspace/`: fetches the real caveman and ponytail at their pinned commits, installs them into a fake home, runs `doctor.py` and `--uninstall`, and reports newer upstream releases
+- `install.py --uninstall`: ponytail's files in `~/.claude` (`.ponytail-active`, `ponytail-modes/`, the status line copy...) are removed only if the install did not find them (`ponytail_state_before` in `config.json`), and never the script your `statusLine` runs. Before, an uninstall deleted a ponytail you already used: its status line script and per-folder modes. Installs made before this keep all of them
 
 ## 0.3.0
 

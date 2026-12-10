@@ -453,6 +453,53 @@ class Workspace(unittest.TestCase):
         self.assertNotIn("not pinned", r.stderr)
         self.assertIn(sha, (dest / "MODIFICATIONS.md").read_text(encoding="utf-8"))
 
+    def test_uninstall_keeps_ponytail_state_found_at_install(self):
+        # a ponytail used before leanroot: its status line, mode flag and per-folder modes are the user's
+        c = self.home / ".claude"
+        (c / "ponytail-modes").mkdir()
+        (c / "ponytail-modes" / "abc").write_text("lite\n", encoding="utf-8")
+        (c / ".ponytail-active").write_text("full\n", encoding="utf-8")
+        (c / "ponytail-statusline.sh").write_text("# mine\n", encoding="utf-8")
+        user = {"statusLine": {"type": "command", "command": f'bash "{c / "ponytail-statusline.sh"}"'}}
+        (c / "settings.json").write_text(json.dumps(user), encoding="utf-8")
+        self.install()
+        (c / ".ponytail-statusline-nudged").write_text("", encoding="utf-8")   # written by the workspace's ponytail
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((c / "ponytail-modes" / "abc").read_text(encoding="utf-8"), "lite\n")
+        self.assertEqual((c / ".ponytail-active").read_text(encoding="utf-8"), "full\n")
+        self.assertEqual((c / "ponytail-statusline.sh").read_text(encoding="utf-8"), "# mine\n")
+        self.assertFalse((c / ".ponytail-statusline-nudged").exists(), "the install did not find it: removed")
+        self.assertEqual(self.settings()["statusLine"], user["statusLine"])
+
+    def test_uninstall_keeps_ponytail_status_line_in_use(self):
+        # the workspace's ponytail suggested its status line after the install and the user set it up
+        c = self.home / ".claude"
+        self.install()
+        (c / "ponytail-statusline.sh").write_text("", encoding="utf-8")
+        (c / ".ponytail-active").write_text("full\n", encoding="utf-8")
+        s = self.settings()
+        s["statusLine"] = {"type": "command", "command": f'bash "{c / "ponytail-statusline.sh"}"'}
+        (c / "settings.json").write_text(json.dumps(s), encoding="utf-8")
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((c / "ponytail-statusline.sh").exists(), "the status line runs it")
+        self.assertFalse((c / ".ponytail-active").exists(), "the install did not find it: removed")
+
+    def test_uninstall_keeps_ponytail_state_of_older_installs(self):
+        # an install made before leanroot recorded ponytail's state: nothing can be told apart, nothing is removed
+        c = self.home / ".claude"
+        self.install()
+        cfg_path = self.root / ".lean" / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(cfg.pop("ponytail_state_before"), [])
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        (c / ".ponytail-active").write_text("full\n", encoding="utf-8")
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((c / ".ponytail-active").exists())
+        self.assertIn("installed before leanroot recorded it", r.stdout)
+
     def test_ponytail_map_and_mode_from_config(self):
         self.install()
         cfg_path = self.root / ".lean" / "config.json"
