@@ -966,6 +966,8 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
         if d.get("statusLine", {}).get("command") == statusline_command(stable):
             del d["statusLine"]
             stable.unlink(missing_ok=True)
+            if stable.parent.is_dir() and not any(stable.parent.iterdir()):
+                stable.parent.rmdir()   # install made ~/.claude/hooks for the script: no empty folder left behind
             say("caveman status line removed")
     if pt_ours:
         d.get("extraKnownMarketplaces", {}).pop(PT_MARKETPLACE, None)

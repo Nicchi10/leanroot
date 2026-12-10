@@ -3,9 +3,9 @@ End-to-end tests: install.py, the hook, doctor.py and --uninstall on a throwaway
 
     python -m unittest discover -s tests -v
 
-Never touches your real ~/.claude: LEAN_HOME / LEAN_APPDATA / XDG_CONFIG_HOME point to a temp folder, caveman is not
-fetched (--no-caveman, no network), ponytail is fetched from a fake local git repo (LEAN_PONYTAIL_UPSTREAM) and the claude
-CLI is never called (--no-cli).
+Never touches your real ~/.claude: LEAN_HOME / LEAN_APPDATA / XDG_CONFIG_HOME point to a temp folder, nothing is
+fetched from the network (caveman and ponytail come from fake local git repos: LEAN_CAVEMAN_UPSTREAM, LEAN_PONYTAIL_UPSTREAM) and the
+claude CLI is never called (--no-cli).
 """
 from __future__ import annotations
 
@@ -48,11 +48,32 @@ def fake_ponytail(path: Path) -> Path:
     return path
 
 
+def fake_caveman(path: Path) -> Path:
+    """
+    A local git repo shaped like upstream caveman (what fetch_caveman.py keeps, plus an agent and a skill it must drop)
+    """
+    files = {".claude-plugin/plugin.json": json.dumps({"name": "caveman"}),
+             ".claude-plugin/marketplace.json": json.dumps({"name": "caveman", "plugins": [{"name": "caveman", "source": "./"}]}),
+             "LICENSE": "Apache-2.0\n", "NOTICE": "caveman\n", "commands/caveman.md": "", "agents/cavecrew-builder.md": "",
+             "src/hooks/caveman-statusline.sh": "", "src/hooks/caveman-statusline.ps1": "",
+             **{f"skills/{s}/SKILL.md": f"---\nname: {s}\n---\n" for s in
+                ("caveman", "ultracave", "megacave", "caveman-commit", "caveman-review", "caveman-compress", "caveman-stats",
+                 "caveman-help", "cavecrew")}}
+    for rel, text in files.items():
+        (path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (path / rel).write_text(text, encoding="utf-8")
+    git = ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fake"], ["tag", "v5.1.0"]):
+        subprocess.run(git + args, check=True, capture_output=True)
+    return path
+
+
 class Workspace(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.pt_tmp = Path(tempfile.mkdtemp(prefix="lean_pt_")).resolve()
         cls.pt_upstream = fake_ponytail(cls.pt_tmp / "ponytail")
+        cls.cv_upstream = fake_caveman(cls.pt_tmp / "caveman")
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -68,7 +89,8 @@ class Workspace(unittest.TestCase):
         (self.root / "proj" / "README.md").write_text("proj\n", encoding="utf-8")
         self.env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_TMPDIR", "LEAN_OS")}
         self.env.update(LEAN_HOME=str(self.home), LEAN_APPDATA=str(self.tmp / "appdata"), XDG_CONFIG_HOME=str(self.tmp / "xdg"),
-                        PYTHONIOENCODING="utf-8", LEAN_PONYTAIL_UPSTREAM=str(self.pt_upstream))
+                        PYTHONIOENCODING="utf-8", LEAN_PONYTAIL_UPSTREAM=str(self.pt_upstream),
+                        LEAN_CAVEMAN_UPSTREAM=str(self.cv_upstream))
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -293,7 +315,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse((self.root / "proj" / ".claude").exists())
         self.assertTrue(self.settings()["enabledPlugins"]["caveman@other"])
-        self.assertFalse((self.tmp / "appdata" / "caveman").exists(), "caveman's user config: install created it, uninstall removed it")
+        self.assertFalse((self.tmp / "xdg" / "caveman").exists(), "caveman's user config: install created it, uninstall removed it")
 
     def test_hook_guards_deep_folder(self):
         self.install()
@@ -320,7 +342,7 @@ class Workspace(unittest.TestCase):
         self.assertFalse((deep / ".claude").exists())
 
     def test_uninstall_restores_existing_caveman_config(self):
-        cfg = self.tmp / "appdata" / "caveman" / "config.json"
+        cfg = self.tmp / "xdg" / "caveman" / "config.json"
         cfg.parent.mkdir(parents=True)
         cfg.write_text(json.dumps({"defaultMode": "ultra", "reinforce": False}), encoding="utf-8")
         shared = self.tmp / "shared-caveman"
@@ -334,6 +356,29 @@ class Workspace(unittest.TestCase):
         r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(cfg.read_text(encoding="utf-8")), {"defaultMode": "ultra", "reinforce": False})
+
+    def test_own_caveman_uninstall_leaves_no_hooks_folder(self):
+        r = self.run_py(REPO / "install.py", self.root, "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        skills = sorted(p.name for p in (self.root / ".lean" / "plugins" / "caveman" / "skills").iterdir())
+        self.assertNotIn("cavecrew", skills, "trimmed")
+        self.assertTrue((self.home / ".claude" / "hooks").is_dir(), "status line script copied")
+        self.assertEqual(json.loads((self.tmp / "xdg" / "caveman" / "config.json").read_text(encoding="utf-8"))["defaultMode"], "off")
+        r = self.run_py(REPO / "install.py", self.root, "--uninstall", "--yes", "--no-cli")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.home / ".claude" / "hooks").exists(), "the hooks folder install made is gone")
+        self.assertFalse((self.tmp / "xdg" / "caveman").exists())
+
+    def test_caveman_config_where_caveman_reads_it(self):
+        # caveman's getConfigDir: $XDG_CONFIG_HOME, else %APPDATA% on Windows only, else ~/.config
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import lean_os; print(lean_os.caveman_config())"
+        cases = [("mac", True, self.tmp / "xdg"), ("windows", True, self.tmp / "xdg"),
+                 ("windows", False, self.tmp / "appdata"), ("mac", False, self.home / ".config"), ("linux", False, self.home / ".config")]
+        for system, xdg, base in cases:
+            env = {k: v for k, v in self.env.items() if xdg or k != "XDG_CONFIG_HOME"}
+            r = subprocess.run([sys.executable, "-c", code, str(REPO / "workspace")], capture_output=True, text=True,
+                               env={**env, "LEAN_OS": system})
+            self.assertEqual(Path(r.stdout.strip()), base / "caveman" / "config.json", f"{system}, XDG set: {xdg}")
 
     @unittest.skipIf(os.name == "nt", "needs a symlink")
     def test_forget_matches_real_path_through_link(self):

@@ -5,6 +5,10 @@ Versions follow [Semantic Versioning](https://semver.org/). The version lives in
 ## Unreleased
 
 - `fetch_caveman.py`, `fetch_ponytail.py`: the default tag is pinned to its commit (`DEFAULT_COMMIT`). If upstream moves the tag, the fetch stops and nothing is installed. `--commit <sha>` checks another `--ref`
+- caveman v4.1.0 -> v5.1.0. v5's new parts (Go compression engine, proxy, other agents) are not in the trimmed copy. In the kept part: `/caveman-init` runs the plugin's own script instead of downloading it from `main`, subagent injection can be scoped (`CAVEMAN_SUBAGENT_MATCHER`), `caveman-compress` validates its output. Same skills, 0.65 MB
+- `install.py --uninstall`: removes the `~/.claude/hooks` folder install made for caveman's status line when it is left empty
+- `lean_os.py`: caveman's user config is looked up in caveman's own order (`$XDG_CONFIG_HOME`, then `%APPDATA%` on Windows only, then `~/.config`). With `LEAN_APPDATA` set on macOS / Linux, install wrote it where caveman does not read and `doctor` failed
+- tests: caveman comes from a fake local repo (`LEAN_CAVEMAN_UPSTREAM`), so install, status line and uninstall run with caveman too
 
 ## 0.3.0
 

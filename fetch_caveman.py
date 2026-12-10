@@ -4,10 +4,10 @@ Fetch caveman (github.com/juliusbrussee/caveman) and keep only the lean part.
 Why: every skill a plugin ships is listed to the model in every session, and plugin skills cannot be hidden one by one (`skillOverrides` does not apply to
 plugins). The full plugin lists 21 skills and 3 agents, this keeps the mode hooks, the status line and a handful of commands
 
-    python fetch_caveman.py <dest> [--ref v4.1.0] [--commit <sha>]
+    python fetch_caveman.py <dest> [--ref v5.1.0] [--commit <sha>]
 
-DEFAULT_REF is pinned to DEFAULT_COMMIT: if upstream moves the tag, nothing is installed.
-Another --ref is checked only when --commit is given.
+DEFAULT_REF from the official upstream is pinned to DEFAULT_COMMIT: if upstream moves the tag, nothing is installed.
+Another --ref (or LEAN_CAVEMAN_UPSTREAM) is checked only when --commit is given.
 
 <dest> is replaced. Upstream is Apache-2.0: its LICENSE and NOTICE are kept and
 MODIFICATIONS.md states what was removed or changed (Apache-2.0 section 4).
@@ -16,15 +16,17 @@ Requires git.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-UPSTREAM = "https://github.com/juliusbrussee/caveman"
-DEFAULT_REF = "v4.1.0"
-DEFAULT_COMMIT = "1e91f1306d602d4ca23618701b1185575ae1869b"   # the commit DEFAULT_REF points to: change both together
+OFFICIAL = "https://github.com/juliusbrussee/caveman"
+UPSTREAM = os.environ.get("LEAN_CAVEMAN_UPSTREAM") or OFFICIAL   # override: tests only (local fake repo)
+DEFAULT_REF = "v5.1.0"
+DEFAULT_COMMIT = "35c0b3066f039a5e49f07faec2585270da15e37f"   # the commit DEFAULT_REF points to: change both together
 MARKETPLACE = "caveman-lean"
 
 # What the hooks need: plugin manifest, src/ (hooks + statusline), commands/,  the three mode rule files, licenses, plus the skills worth keeping
@@ -37,8 +39,8 @@ KEEP_SKILLS = [
 
 
 def pinned(ref: str, expect: str | None) -> str | None:
-    """The commit ref must be: the one given, else DEFAULT_COMMIT for DEFAULT_REF"""
-    return expect or (DEFAULT_COMMIT if ref == DEFAULT_REF else None)
+    """The commit ref must be: the one given, else DEFAULT_COMMIT for DEFAULT_REF from the official upstream"""
+    return expect or (DEFAULT_COMMIT if ref == DEFAULT_REF and UPSTREAM == OFFICIAL else None)
 
 
 def fetch(dest: Path, ref: str = DEFAULT_REF, expect: str | None = None) -> Path:

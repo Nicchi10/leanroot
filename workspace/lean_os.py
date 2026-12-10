@@ -87,13 +87,12 @@ def outside_rule(rule, root, file_tools_only: bool = True) -> bool:
 def caveman_config() -> Path:
     """
     caveman's user config, where its hooks read defaultMode: $XDG_CONFIG_HOME, else %APPDATA% on Windows, else ~/.config
+    (the order of caveman's own getConfigDir: LEAN_APPDATA stands in for %APPDATA% only, so tests on any OS write where caveman reads)
     """
-    if os.environ.get("LEAN_APPDATA"):
-        return Path(os.environ["LEAN_APPDATA"]) / "caveman" / "config.json"
     if os.environ.get("XDG_CONFIG_HOME"):
         return Path(os.environ["XDG_CONFIG_HOME"]) / "caveman" / "config.json"
     if WIN:
-        return Path(os.environ.get("APPDATA") or HOME / "AppData" / "Roaming") / "caveman" / "config.json"
+        return Path(os.environ.get("LEAN_APPDATA") or os.environ.get("APPDATA") or HOME / "AppData" / "Roaming") / "caveman" / "config.json"
     return HOME / ".config" / "caveman" / "config.json"
 
 
