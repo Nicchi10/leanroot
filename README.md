@@ -49,17 +49,20 @@ The goal of this repository is to reduce that cost and keep it contained, every 
 | ponytail plugin on disk | 13 MB | 0.1 MB |
 | Auto-memory section in the system prompt | present | gone |
 
-Sizes are bytes, which do not depend on a tokenizer. To see what these changes cost in tokens on your own setup, run `/context` before and after∂
+Sizes are bytes, which do not depend on a tokenizer. To see what these changes cost in tokens on your own setup, run `/context` before and after.
 
 ## Install
 
 Requirements: Windows, macOS or Linux, Python 3.9+, git, Node.js (for caveman's and ponytail's hooks), Claude Code.
 
 ```
-git clone <this repo>
+git clone --branch v0.3.0 https://github.com/Nicchi10/leanroot
+cd leanroot
 python install.py <path/to/workspace> --language English
 python <path/to/workspace>/.lean/doctor.py --live
 ```
+
+`v0.3.0` is the latest release when this was written: take the newest from [Releases](https://github.com/Nicchi10/leanroot/releases). `main` can hold changes not released yet.
 
 On macOS / Linux type `python3` (the hook is written with `python3` too).
 
@@ -107,11 +110,11 @@ This command allows you to remove the entire test installation, as if it had nev
 
 | When | Do |
 |---|---|
-| **New project folder** | 1. create it and put a file in it (a README is enough) - 2. **`python .lean/bootstrap.py` - 3. open Claude in it |
+| **New project folder** | 1. create it and put a file in it (a README is enough) - 2. `python .lean/bootstrap.py` - 3. open Claude in it |
 | Daily work | open Claude inside any project of the workspace |
 | Project notes | `<project>/CLAUDE.local.md` (template: `templates/project-CLAUDE.local.md`), git-excluded |
 | Repo shared with a team | empty `.lean-team` file in it, then `python .lean/bootstrap.py`: team formats win over caveman there, the repo's files stay untouched ([details](workspace/README.md#team-repos)) |
-| Updated this repo (`git pull`) | `python install.py <path/to/workspace>` again: the tools in `.lean/` are copies (`doctor.py` tells you when they are stale) |
+| New release | `git fetch --tags` and `git checkout <tag>` in this repo, then `python install.py <path/to/workspace>` again: the tools in `.lean/` are copies (`doctor.py` tells you when they are stale) |
 | Something feels off | `python .lean/doctor.py` (add `--live` for a real session test) |
 | Deleted a project | `python .lean/forget.py "<path>"` |
 | Done with the workspace | `python install.py <path/to/workspace> --uninstall` |
