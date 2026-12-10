@@ -18,9 +18,13 @@ jobs:
         # ubuntu pinned: ubuntu-latest (26.04) has no Python 3.9 build, 24.04 does
         os: [ubuntu-24.04, macos-latest, windows-latest]
         python: ["3.9", "3.13"]
+        # macOS + Python 3.9 almost never gets a runner: dropped, 3.13 covers macOS
+        exclude:
+          - os: macos-latest
+            python: "3.9"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Unit and end-to-end tests (fake home, no network, no claude CLI)

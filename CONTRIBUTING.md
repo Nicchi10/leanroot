@@ -62,7 +62,7 @@ A pull request is merged only if it was tested with a positive outcome and passe
 
 At minimum:
 
-- `python -m unittest discover -s tests -v` passes (CI runs it on Windows, macOS and Linux, Python 3.9 and 3.13). New behaviour comes with a test in `tests/`
+- `python -m unittest discover -s tests -v` passes (CI runs it on Windows and Linux with Python 3.9 and 3.13, on macOS with 3.13). New behaviour comes with a test in `tests/`
 - install into a throwaway workspace with a fake home, never your real `~/.claude`:
   set `LEAN_HOME` and `LEAN_APPDATA` to empty test folders (`LEAN_OS=windows|mac|linux` forces a system), then run
   `install.py <test-root> --yes --tmp-in-root --no-cli` twice (the second run must change nothing)
