@@ -56,7 +56,7 @@ Sizes are bytes, which do not depend on a tokenizer. To see what these changes c
 Requirements: Windows, macOS or Linux, Python 3.9+, git, Node.js (for caveman's and ponytail's hooks), Claude Code.
 
 ```
-git clone --branch v0.3.0 https://github.com/Nicchi10/leanroot
+git clone --branch v0.4.0 https://github.com/Nicchi10/leanroot
 cd leanroot
 python install.py <path/to/workspace> --audit
 python install.py <path/to/workspace> --language English
@@ -65,7 +65,7 @@ python <path/to/workspace>/.lean/doctor.py --live
 
 `--audit` no changes: it runs Claude Code's own `/context` in the workspace (headless, no API call, no cost) and lists what every session pays at startup, most expensive first, each item with what to do about it: `[leanroot]` if the install takes care of it, `[manual]` with the setting to change if it is up to you
 
-`v0.3.0` is the latest release when this was written: take the newest from [Releases](https://github.com/Nicchi10/leanroot/releases). `main` can hold changes not released yet.
+`v0.4.0` is the latest release when this was written: take the newest from [Releases](https://github.com/Nicchi10/leanroot/releases). `main` can hold changes not released yet.
 
 On macOS / Linux type `python3` (the hook is written with `python3` too).
 

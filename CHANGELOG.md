@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org/). The version lives in `VERSION`: `install.py` copies it into `<workspace>/.lean/`, and `doctor.py` reports when the installed tools differ from the repo they came from.
 
-## Unreleased
+## 0.4.0
 
 - `install.py --audit`: changes nothing, runs `/context` headless in the root and lists the startup cost item by item (skills by source, memory files, system prompt and tools), most expensive first, each with advice: `[leanroot]` or `[manual]` with the setting to change. Skills you rarely use: `skillOverrides` `name-only` keeps them usable and drops their description. MCP servers in their own section: their tools are deferred, only names are paid at startup. claude.ai connectors are not measured (they do not load headless)
 - README: Linux checked on a real distribution with a live Claude Code (`doctor.py --live` 26/26). Note that caveman does not activate in `claude -p` sessions
