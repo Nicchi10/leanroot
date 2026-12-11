@@ -134,7 +134,7 @@ The largest fixed cost is often outside your files:
 
 ## Limits
 
-- Linux runs the test suite in CI (fake home), but has not yet been used on a real distribution with a live Claude Code
+- caveman stays silent in headless `claude -p` sessions by its own design: check its mode in an interactive session
 - Paths are compared case-insensitively on Windows and macOS, case-sensitively on Linux (a case-sensitive macOS volume may see false matches)
 - Several workspaces on one machine work (install each one). They share one caveman and one ponytail copy, and each hook acts only inside its own root. But with `--tmp-in-root`, every workspace's scratchpads land in the one hosting `CLAUDE_CODE_TMPDIR`, and Claude Code always allows scratchpad writes, so a second workspace writes inside the first. Use `--tmp-in-root` only with a single workspace
 - Shell commands are not hard-blocked by the perimeter: Claude Code asks before a command that names an outside path, and `CLAUDE.md` tells the agent not to try
