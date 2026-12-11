@@ -58,9 +58,12 @@ Requirements: Windows, macOS or Linux, Python 3.9+, git, Node.js (for caveman's 
 ```
 git clone --branch v0.3.0 https://github.com/Nicchi10/leanroot
 cd leanroot
+python install.py <path/to/workspace> --audit
 python install.py <path/to/workspace> --language English
 python <path/to/workspace>/.lean/doctor.py --live
 ```
+
+`--audit` no changes: it runs Claude Code's own `/context` in the workspace (headless, no API call, no cost) and lists what every session pays at startup, most expensive first, each item with what to do about it: `[leanroot]` if the install takes care of it, `[manual]` with the setting to change if it is up to you
 
 `v0.3.0` is the latest release when this was written: take the newest from [Releases](https://github.com/Nicchi10/leanroot/releases). `main` can hold changes not released yet.
 
@@ -125,7 +128,7 @@ Details: [`workspace/README.md`](workspace/README.md).
 
 ## Further savings this doesn't automate (for now)
 
-The largest fixed cost is often outside your files:
+The largest fixed cost is often outside your files (`install.py <root> --audit` measures them on your setup):
 
 - **MCP connectors**: every server adds all of its tool descriptions to every session
 - **Skills synced from claude.ai** and **bundled skills**: `syncClaudeAiSkills`, `disableBundledSkills` and `skillOverrides` (which works for those, not for plugins)

@@ -4,6 +4,7 @@ Versions follow [Semantic Versioning](https://semver.org/). The version lives in
 
 ## Unreleased
 
+- `install.py --audit`: changes nothing, runs `/context` headless in the root and lists the startup cost item by item (skills by source, memory files, system prompt and tools), most expensive first, each with advice: `[leanroot]` or `[manual]` with the setting to change. Skills you rarely use: `skillOverrides` `name-only` keeps them usable and drops their description. MCP servers in their own section: their tools are deferred, only names are paid at startup. claude.ai connectors are not measured (they do not load headless)
 - README: Linux checked on a real distribution with a live Claude Code (`doctor.py --live` 26/26). Note that caveman does not activate in `claude -p` sessions
 - `fetch_caveman.py`, `fetch_ponytail.py`: the default tag is pinned to its commit (`DEFAULT_COMMIT`). If upstream moves the tag, the fetch stops and nothing is installed. `--commit <sha>` checks another `--ref`
 - caveman v4.1.0 -> v5.1.0. v5's new parts (Go compression engine, proxy, other agents) are not in the trimmed copy. In the kept part: `/caveman-init` runs the plugin's own script instead of downloading it from `main`, subagent injection can be scoped (`CAVEMAN_SUBAGENT_MATCHER`), `caveman-compress` validates its output. Same skills, 0.65 MB

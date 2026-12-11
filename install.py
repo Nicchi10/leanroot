@@ -5,11 +5,15 @@ Install the lean workspace into a folder (Windows, macOS or Linux, Python 3.9+, 
 
     python install.py <workspace-root> --uninstall [--yes] [--dry-run] [--no-cli]
 
+    python install.py <workspace-root> --audit
+
     --tmp-in-root   set CLAUDE_CODE_TMPDIR to <root>/.lean/tmp: Claude Code's temp files, session scratchpad included, stay in the
                     workspace. It is a user setting, so sessions outside the workspace put their temp files there too
     --uninstall     undo the install for that root: hook, CLAUDE_CODE_TMPDIR, plugin and status line (if this root's copy) in
                     ~/.claude/settings.json (backed up first), guard settings in its folders, the CLAUDE.md block, .caveman.json,
                     .lean/. Projects, CLAUDE.local.md files and chat history stay. Works also on an already deleted root
+    --audit         runs Claude Code's /context in the root (headless, no API call) and lists what every
+                    session pays at startup, most expensive first, each item with what leanroot or you can do about it
 
 First a preflight looks for what an existing setup would clash with, and nothing is changed until every clash has a decision:
 
@@ -1022,6 +1026,122 @@ def uninstall(root: Path, yes: bool, dry: bool, cli: bool = True) -> int:
     return 0
 
 
+LEAN_SKILLS = {"caveman": 7, "ponytail": 3}   # skills the trimmed copies keep
+SKILL_ADVICE = {
+    "claude.ai sync": '[manual] rarely used? "skillOverrides": {"<skill>": "name-only"} keeps it usable, drops its description',
+    "Built-in": '[manual] rarely used? "skillOverrides": {"<skill>": "name-only"} keeps it usable, drops its description',
+    "User": "[manual] move each one from ~/.claude/skills to .claude/skills of the project that uses it",
+    "Project": "loads only in this project",
+}
+
+
+def context_md(root: Path) -> str:
+    """
+    Claude Code's own /context, run headless in the root
+    """
+    r = subprocess.run(["claude", "-p", "--output-format", "json", "--", "/context"], cwd=root, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, shell=os.name == "nt")
+    try:
+        return json.loads(r.stdout)["result"]
+    except (ValueError, KeyError, TypeError):
+        raise SystemExit(f"claude -p /context gave no readable result:\n{(r.stdout + r.stderr).strip()[:2000]}")
+
+
+def tokens(text: str) -> int:
+    t = text.strip().lstrip("~").replace(",", "").lower()
+    mult = {"k": 1_000, "m": 1_000_000}.get(t[-1:], 1)
+    try:
+        return int(float(t[:-1] if mult > 1 else t) * mult)
+    except ValueError:
+        return 0
+
+
+def audit_report(md: str) -> list[str]:
+    """
+    /context's markdown -> what each session pays at startup, most expensive first, each with what to do about it
+    """
+    tables, section = {}, None
+    for line in md.splitlines():
+        if line.startswith("### "):
+            section = line[4:].strip()
+            tables[section] = []
+        elif section and line.startswith("|") and not set(line) <= set("|-: "):
+            tables[section].append([c.strip() for c in line.strip().strip("|").split("|")])
+    tables = {k: rows[1:] for k, rows in tables.items()}   # drop each table's header row
+    cats = {r[0]: tokens(r[1]) for r in tables.get("Estimated usage by category", []) if len(r) >= 2}
+    if not cats:
+        raise SystemExit("/context output not recognized (Claude Code changed its format?):\n" + md[:2000])
+
+    items = []   # (tokens, label, advice)
+    for name in ("System prompt", "System tools"):
+        if name in cats:
+            items.append((cats[name], name, "fixed: Claude Code's own"))
+    for kind, path, n in (r[:3] for r in tables.get("Memory Files", []) if len(r) >= 3):
+        n = tokens(n)
+        if "/memory/" in path.replace("\\", "/"):
+            advice = "[leanroot] auto-memory goes off, its notes move into the project's CLAUDE.local.md"
+        elif kind == "User":
+            advice = "[manual] loads in every session on this machine: keep only what applies everywhere"
+        elif n > 512:   # ~2 KB, doctor.py's budget for the root CLAUDE.md
+            advice = "[manual] over ~2 KB: keep general rules here, move project notes into <project>/CLAUDE.local.md"
+        else:
+            advice = "ok, under ~2 KB"
+        items.append((n, f"Memory: {path}", advice))
+    groups: dict[str, list[int]] = {}
+    for _, source, n in (r[:3] for r in tables.get("Skills", []) if len(r) >= 3):
+        groups.setdefault(source, []).append(tokens(n))
+    for source, ns in groups.items():
+        plugin = source[len("Plugin ("):-1] if source.startswith("Plugin (") else None
+        if plugin in LEAN_SKILLS:
+            keep = LEAN_SKILLS[plugin]
+            advice = f"[leanroot] trimmed copy keeps {keep} skills" if len(ns) > keep else "[leanroot] already the trimmed copy"
+        elif plugin:
+            advice = f'[manual] off where unused: "enabledPlugins": {{"{plugin}@<marketplace>": false}} in that folder\'s settings'
+        else:
+            advice = SKILL_ADVICE.get(source, "")
+        items.append((sum(ns), f"Skills: {source} ({len(ns)})", advice))
+    listed = {"System prompt", "System tools", "Memory files", "Skills", "Messages", "Free space", "Autocompact buffer"}
+    for name, n in cats.items():   # anything else paid at startup (custom agents, MCP tools not deferred...)
+        if name not in listed and "deferred" not in name.lower():
+            items.append((n, name, ""))
+    items.sort(key=lambda i: -i[0])
+
+    out = ["Paid at every session start, most expensive first (tokens, from Claude Code's /context):", ""]
+    for n, label, advice in items:
+        out.append(f"  {n:>7,}  {label}")
+        if advice:
+            out.append(f"           {advice}")
+    out += ["", f"  {sum(i[0] for i in items):>7,}  total"]
+
+    servers: dict[str, list[int]] = {}
+    for _, server, n in (r[:3] for r in tables.get("MCP Tools", []) if len(r) >= 3):
+        servers.setdefault(server, []).append(tokens(n))
+    if servers:
+        deferred = any(k.startswith("MCP tools") and "deferred" in k for k in cats)
+        out += ["", "MCP servers" + (" (deferred: only tool names at startup, full descriptions when a tool is used):" if deferred
+                                     else " (loaded at startup, counted above):")]
+        for server, ns in sorted(servers.items(), key=lambda s: -sum(s[1])):
+            out.append(f"  {sum(ns):>7,}  {server} ({len(ns)} tools)")
+        out.append('           [manual] not used here? "disabledMcpjsonServers" for .mcp.json servers, or /mcp -> disable')
+    if any(source in ("claude.ai sync", "Built-in") for source in groups):
+        out += ["", '"skillOverrides" in ~/.claude/settings.json (or a project\'s .claude/settings.local.json), per skill:',
+                '  "name-only"            only its name is listed: the model can still pick it, /name still works',
+                '  "user-invocable-only"  hidden from the model, /name still works',
+                '  "off"                  gone. All of a source: "syncClaudeAiSkills": false, "disableBundledSkills": true']
+    out += ["", "Not measured: claude.ai connectors do not load in headless sessions. Run /context in a session to see them."]
+    return out
+
+
+def audit(root: Path) -> int:
+    if not root.is_dir():
+        raise SystemExit(f"{root} is not a folder")
+    if not shutil.which("claude"):
+        raise SystemExit("--audit reads Claude Code's own /context: the claude CLI must be on PATH")
+    print(f"Audit of {root} (reads only, changes nothing)\n")
+    print("\n".join(audit_report(context_md(root))))
+    return 0
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1049,6 +1169,8 @@ def main() -> int:
         return 2
     root = Path(args[0]).resolve()
     dry = "--dry-run" in flags
+    if "--audit" in flags:
+        return audit(root)
     if "--uninstall" in flags:
         return uninstall(root, "--yes" in flags, dry, cli="--no-cli" not in flags)
     with_caveman = "--no-caveman" not in flags

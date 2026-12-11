@@ -597,5 +597,59 @@ class DoctorEvents(unittest.TestCase):
         self.assertIn("D: YES", reply)
 
 
+class Audit(unittest.TestCase):
+    CONTEXT = """## Context Usage
+
+### Estimated usage by category
+
+| Category | Tokens | Percentage |
+|----------|--------|------------|
+| System prompt | 1.9k | 0.2% |
+| System tools | 2.3k | 0.2% |
+| MCP tools (deferred) | 825 | 0.1% |
+| Memory files | 1.2k | 0.1% |
+| Skills | 1.5k | 0.6% |
+| Messages | 989 | 0.1% |
+
+### MCP Tools
+
+| Tool | Server | Tokens |
+|------|--------|--------|
+| mcp__fake__a | fake | 275 |
+| mcp__fake__b | fake | 550 |
+
+### Memory Files
+
+| Type | Path | Tokens |
+|------|------|--------|
+| Project | /ws/CLAUDE.md | 900 |
+| AutoMem | /home/u/.claude/projects/-ws/memory/MEMORY.md | ~300 |
+
+### Skills
+
+| Skill | Source | Tokens |
+|-------|--------|--------|
+""" + "".join(f"| caveman:s{i} | Plugin (caveman) | ~50 |\n" for i in range(21)) + "| other:x | Plugin (other) | ~1.1k |\n"
+
+    def test_report_sorted_with_advice(self):
+        sys.path.insert(0, str(REPO))
+        import install
+        out = "\n".join(install.audit_report(self.CONTEXT))
+        order = [out.index(s) for s in ("System tools", "System prompt", "Plugin (other)", "Plugin (caveman) (21)", "/ws/CLAUDE.md", "MEMORY.md")]
+        self.assertEqual(order, sorted(order), out)   # most expensive first
+        self.assertIn("trimmed copy keeps 7 skills", out)
+        self.assertIn('"other@<marketplace>": false', out)
+        self.assertIn("over ~2 KB", out)
+        self.assertIn("auto-memory goes off", out)
+        self.assertIn("    7,550  total", out)   # MCP deferred and Messages are not paid at startup
+        self.assertIn("825  fake (2 tools)", out.split("MCP servers (deferred")[1])
+
+    def test_unknown_format_stops(self):
+        sys.path.insert(0, str(REPO))
+        import install
+        with self.assertRaises(SystemExit):
+            install.audit_report("something else")
+
+
 if __name__ == "__main__":
     unittest.main()
